@@ -350,6 +350,9 @@ fn repo_sources(repo: &Path, lean_dir: &Path) -> R<Vec<Source>> {
         for p in agent::list(d, "places") {
             let at = s(&p, "at").to_string();
             let text = String::from_utf8_lossy(&locate(&at, repo).unwrap_or_default()).into_owned();
+            if text.chars().count() > LONGEST {
+                continue;               // (each trial shows the passage whole: a long one costs more than what it shows)
+            }
             let decl = agent::list(&fact, "places").into_iter().find(|x| s(x, "at") == at).unwrap_or_default();
             let (value, span) = if s(&p, "by") == "stated" {
                 match serde_json::from_str::<Value>(s(&p, "reads as")) { Ok(v) => (Some(v), None), Err(_) => continue }
@@ -444,6 +447,9 @@ pub struct CalOpts {
 
 /// Planted changes a run has to have for a reader that reads them all to meet the bar (0.85).
 pub const ENOUGH: usize = 27;
+/// The longest passage trials are made of, in characters: longer places are left out (and the
+/// passages that come with this tool make up what is then too few).
+pub const LONGEST: usize = 20_000;
 
 pub fn calibrate(o: &CalOpts) -> R<i32> {
     agent::ready()?;

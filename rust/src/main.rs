@@ -209,6 +209,10 @@ fn show(report: &Value, warn: bool) -> bool {
                 if !unmeasured.is_empty() && loose.iter().all(|p| !list(p, "unmeasured readers").is_empty()) {
                     println!("       it was read blind, by a reader not measured here: measure it first, reading again would not count either");
                     println!("       {}", unmeasured.iter().map(|m| format!("pw calibrate --model {}", m)).collect::<Vec<_>>().join("; "));
+                } else if loose.iter().all(|p| p.get("has").and_then(|h| h.get("blind")).and_then(Value::as_bool).unwrap_or(false)) {
+                    // every loose reading is by a measured reader already: another reading by the same one adds nothing
+                    println!("       each was read blind by a measured reader; what the rules ask for besides is a person, or a second model:");
+                    println!("       pw confirm --who NAME M:... (a person who looked at the place), or measure another model (pw calibrate --model M) and read with it (pw maintain --second-model M)");
                 } else {
                     println!("       pw maintain (a blind reading) or pw confirm (a person)");
                 }

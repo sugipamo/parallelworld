@@ -1040,3 +1040,23 @@ def test_a_reader_is_not_asked_to_sort_a_list_the_fact_compares_sorted(tmp_path)
     o = k.claim_fact("order", "List String", ["doc.md::Units"])["h"]
     k.read_place(o, "doc.md::Units", '["B", "kB", "KiB", "MB"]', cwd=cwd, quote="The units are `B`, `kB`, `KiB` and `MB`.")
     assert next(p for d in k.recheck(cwd)["decisions"] if d["h"] == o for p in d["places"])["reads as"] == '["B", "kB", "KiB", "MB"]'
+
+
+def test_what_a_measured_reader_alone_cannot_settle_is_put_to_a_person(tmp_path, capsys):
+    """Two places read blind by a measured reader, and nothing computed: reading again adds nothing,
+    so the check names a person (pw confirm) or a second measured model, not pw maintain."""
+    import json
+    from pwt import check
+    (tmp_path / "a.md").write_text("## Stale\n\nA lock goes stale after 90 seconds.\n")
+    (tmp_path / "b.md").write_text("## Stale\n\nLocks older than 90 seconds are stale.\n")
+    repo = str(tmp_path)
+    _measure(repo, opus=27)
+    (tmp_path / "pw-facts.json").write_text(json.dumps([{"name": "stale", "type": "Nat", "gloss": "seconds until a lock is stale", "places": ["a.md::Stale", "b.md::Stale"]}]))
+    k = Kernel(str(tmp_path / "pw-log.jsonl"), gate=LeanGate(), actor="reader")
+    k.sync_facts(str(tmp_path / "pw-facts.json"))
+    h = next(iter(k.state().facts))
+    k.read_place(h, "a.md::Stale", "90", cwd=repo, quote="A lock goes stale after 90 seconds.", blind=True, model="opus")
+    k.read_place(h, "b.md::Stale", "90", cwd=repo, quote="Locks older than 90 seconds are stale.", blind=True, model="opus")
+    assert check.run(repo, str(tmp_path / "pw-log.jsonl")) is True
+    out = capsys.readouterr().out
+    assert "each was read blind by a measured reader" in out and "pw confirm --who NAME" in out and "pw maintain (a blind reading)" not in out
