@@ -1,4 +1,4 @@
-version=0.18.3
-source=336e6595daad90732fa35fc96f23517278dfd367fc613ebd6bd55cf99ea303f5
-url=https://github.com/sugipamo/parallelworld/releases/download/v0.18.3/pw-0.18.3-linux-x86_64
-sha256=0674821abe2e619136ab5b298fae0ec0400695aaab2b8a94890fed21a260ebab
+version=0.18.4
+source=c3a9bf1d30b7efac0c2865abaa38cfa4939fd704bea3310c90bb2d866d2d2d79
+url=https://github.com/sugipamo/parallelworld/releases/download/v0.18.4/pw-0.18.4-linux-x86_64
+sha256=a63b9505738cfbe60c9e82848325856b5e34e2abcad133603017a280ae0a1f03
