@@ -32,7 +32,8 @@ fn run(args: &[String]) -> R<i32> {
 
 /// Whether to take a step that calls an agent: --yes; else asked, where someone can answer.
 fn agreed(step: &Step, yes: bool) -> bool {
-    println!("\nNext: {}\n  pw {}\n  {}", step.what, step.args.join(" "), step.cost);
+    let shown: Vec<String> = step.args.iter().map(|a| if a.is_empty() { "\"\"".to_string() } else { a.clone() }).collect();
+    println!("\nNext: {}\n  pw {}\n  {}", step.what, shown.join(" "), step.cost);
     if yes {
         return true;
     }
@@ -103,7 +104,7 @@ pub fn command(args: &[String]) -> R<i32> {
     // 2. facts
     if declared(&repo)?.is_empty() {
         agent::ready()?;
-        let (a, b) = with("discover", &["--new", "--apply"], 5.0);
+        let (a, b) = with("discover", &["--new", "--apply", "--confirm-model", &model], 5.0);
         let step = Step { what: "nothing is declared yet: have an agent propose facts, each place it names checked against the file",
                           args: a, cost: format!("Agent sessions: a few, each spending at most ${} (--budget); each says what it spent.", cents(b)) };
         if !agreed(&step, yes) {
@@ -137,7 +138,8 @@ pub fn command(args: &[String]) -> R<i32> {
     }
 
     // 4. read what is not read, as it is now (maintain says itself when there is nothing to read)
-    let (a, b) = with("maintain", &[], 3.0);
+    // (one reader, the one measured here: a second one's readings would count only once it is measured too)
+    let (a, b) = with("maintain", &["--second-model", ""], 3.0);
     let unread = Command::new(agent::me()).args(["check", "--repo", &r, "--json"]).output().ok()
         .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
         .map_or(true, |rep| rep["decisions"].as_array().map_or(false, |ds| ds.iter().any(|d| {

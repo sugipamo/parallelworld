@@ -201,6 +201,20 @@ pub fn read_place(st: &mut State, judge: &Judge, h: &str, place: &str, obj: Opti
     let (blind, model) = if how.is_some() { (false, None) } else { (blind, model) };
     judge.gate.screen(&obj).map_err(|e| ("GateError", e))?;
     let typ = s(&fact, "type").to_string();
+    // a list that the fact's ways of reading sort is compared sorted: what a reader states is put
+    // in that order here, so that a reader is not asked to sort, and cannot sort it differently
+    let compared_sorted = typ.starts_with("List ") && places.iter().any(|p| p.get("reader").map_or(false, |r| r.get("sort").and_then(Value::as_bool).unwrap_or(false)));
+    let obj = match serde_json::from_str::<Value>(&obj) {
+        Ok(Value::Array(mut a)) if how.is_none() && compared_sorted => {
+            if a.iter().all(Value::is_string) {
+                a.sort_by(|x, y| x.as_str().cmp(&y.as_str()));
+            } else if a.iter().all(|x| x.as_i64().map_or(false, |n| n >= 0)) {
+                a.sort_by_key(|x| x.as_i64());
+            }
+            format!("[{}]", a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "))
+        }
+        _ => obj,
+    };
     if how.is_none() && json_like(&typ) && written(&typ, &obj).is_none() {
         // what a reader says a place states is a value, not a computation
         let example = match typ.chars().next() { Some('S') => "\"fast\"", Some('N') => "14", Some('I') => "-3", _ => "[\"a\", \"b\"] or [1, 2]" };

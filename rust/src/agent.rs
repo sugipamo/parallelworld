@@ -283,8 +283,8 @@ pub fn maintain(o: &Opts) -> R<i32> {
         let st = kernel::replay(&db)?;
         let unmeasured: Vec<(String, String)> = list(&report, "decisions").iter()
             .flat_map(|d| list(d, "places").into_iter().map(move |p| (d.clone(), p)))
-            .filter(|(d, p)| s(p, "by") == "stated" && !p["stands"].as_bool().unwrap_or(false) && !list(p, "unmeasured readers").is_empty()
-                    && !st.read_by_model(s(d, "h"), s(p, "at"), s(p, "m"), &o.model))
+            .filter(|(d, p)| ["stated", "reader"].contains(&s(p, "by")) && !p["stands"].as_bool().unwrap_or(false) && !list(p, "unmeasured readers").is_empty()
+                    && !(if s(p, "by") == "reader" { st.read_blind_already(s(d, "h"), s(p, "at"), s(p, "m"), &o.model) } else { st.read_by_model(s(d, "h"), s(p, "at"), s(p, "m"), &o.model) }))
             .map(|(d, p)| (s(&d, "h").to_string(), s(&p, "at").to_string())).collect();
         if !unmeasured.is_empty() {
             silent.extend(read_blind(repo, &o.lean_dir, &db, &unmeasured, &o.model, "measured", o.budget)?);

@@ -198,24 +198,6 @@ def test_what_the_searching_agent_can_report(pw, tmp_path):
     assert lines[6]["fact"] == "mode" and len(lines) == 7
 
 
-def test_a_computed_list_is_declared_as_sorted(pw, tmp_path):
-    """A list read by a pattern is compared sorted. Unless the gloss says the list is sorted, a
-    blind reader gives the order the place lists, and the place would be dropped: refused, with
-    what to change."""
-    (tmp_path / "units.rs").write_text('const UNITS: [&str; 3] = ["ns", "ms", "s"];\n')
-    (tmp_path / "doc.md").write_text("Units: `ns`, `ms`, `s`.\n")
-    told = tmp_path / "told.json"
-    told.write_text("[]")
-    code = {"at": "units.rs", "value": ["ms", "ns", "s"], "quote": 'const UNITS: [&str; 3] = ["ns", "ms", "s"];', "find_all": '"(\\w+)"'}
-    doc = {"at": "doc.md", "value": ["ns", "ms", "s"], "quote": "Units: `ns`, `ms`, `s`."}
-    fact = lambda gloss, *places: ("new_fact", {"name": "units", "type": "List String", "gloss": gloss, "places": list(places)})
-    _, said = find_session({"PW_WORKDIR": str(tmp_path), "PW_OUT": str(tmp_path / "out.jsonl"), "PW_DISCOVER_FACTS": str(told)}, [
-        fact("the time units, in the listed order", code, doc),
-        fact("the time units, sorted alphabetically", code, doc)])
-    assert "say in the gloss that the list is sorted alphabetically" in said[0]["places"]["units.rs"]
-    assert said[1]["kept"] == "units", said
-
-
 # ---- whole runs, with a stand-in for claude --------------------------------------------------------
 
 FAKE = r'''

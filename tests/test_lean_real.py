@@ -1021,3 +1021,22 @@ def test_a_place_that_lists_some_entries_stands_while_another_place_waits_to_be_
     (tmp_path / "README.md").write_text("## Format\n\nThe keys used are `functions`, `include_paths` and `tasks`.\n\n## Use\n\nPut your `tasks` in it.\n")
     state, p = use()
     assert state == "stale" and p["stands"] and p["has"]["contained in a computed place"], p          # (it was not changed)
+
+
+def test_a_reader_is_not_asked_to_sort_a_list_the_fact_compares_sorted(tmp_path):
+    """Where a fact's ways of reading sort the list, what a reader states is put in that order
+    before it is recorded: a reader who gives the order of the text, or sorts another way (kB
+    before KiB), reads the same list as the pattern does."""
+    from pwt.kernel import pattern
+    (tmp_path / "units.rs").write_text('const UNITS: [&str; 4] = ["B", "kB", "KiB", "MB"];\n')
+    (tmp_path / "doc.md").write_text("## Units\n\nThe units are `B`, `kB`, `KiB` and `MB`.\n")
+    cwd = str(tmp_path)
+    k = Kernel(str(tmp_path / "pw-log.jsonl"), gate=LeanGate(), actor="reader")
+    h = k.claim_fact("units", "List String", [{"at": "units.rs", "reader": pattern(find_all=r'"(\w+)"', kind="string", sort=True)}, "doc.md::Units"])["h"]
+    k.read_place(h, "doc.md::Units", '["B", "kB", "KiB", "MB"]', cwd=cwd, quote="The units are `B`, `kB`, `KiB` and `MB`.")
+    d = next(d for d in k.recheck(cwd)["decisions"] if d["h"] == h)
+    assert d["state"] == "current" and [p["reads as"] for p in d["places"]] == ['["B", "KiB", "MB", "kB"]'] * 2, d
+    # a fact no way of reading sorts keeps the order the reader gives
+    o = k.claim_fact("order", "List String", ["doc.md::Units"])["h"]
+    k.read_place(o, "doc.md::Units", '["B", "kB", "KiB", "MB"]', cwd=cwd, quote="The units are `B`, `kB`, `KiB` and `MB`.")
+    assert next(p for d in k.recheck(cwd)["decisions"] if d["h"] == o for p in d["places"])["reads as"] == '["B", "kB", "KiB", "MB"]'

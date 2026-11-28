@@ -448,19 +448,34 @@ pub const ENOUGH: usize = 27;
 pub fn calibrate(o: &CalOpts) -> R<i32> {
     agent::ready()?;
     let mut rng = Rng::new(o.seed);
-    let mut sources = if o.passages == "bundled" { vec![] } else { repo_sources(&o.repo, &o.lean_dir)? };
+    let sources = if o.passages == "bundled" { vec![] } else { repo_sources(&o.repo, &o.lean_dir)? };
     let mut todo = trials(&sources, o.per_place, &mut rng, o.decoys, o.twice);
-    let planted_n = |todo: &[Map<String, Value>]| todo.iter().filter(|t| !["unchanged", "decoy", "said twice"].contains(&s(&Value::Object((*t).clone()), "kind"))).count();
+    // each kind of trial needs ENOUGH to show its rate at the bar: of a kind this repository gives
+    // too few of, the passages that come with this tool make up the rest
+    let kind = |t: &Map<String, Value>| t.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
+    let group = |k: &str| match k { "decoy" => "decoy", "said twice" => "said twice", "unchanged" => "unchanged", _ => "planted" };
+    let count = |todo: &[Map<String, Value>], g: &str| todo.iter().filter(|t| group(&kind(t)) == g).count();
     let mut used = if o.passages == "bundled" { "bundled" } else { "repo" };
-    if o.passages == "bundled" || (o.passages == "auto" && planted_n(&todo) < ENOUGH) {
-        if o.passages == "auto" {
-            println!("this repository gives {} planted change(s), fewer than the {} a reader needs to meet the bar: the passages that come with this tool are used as well",
-                     planted_n(&todo), ENOUGH);
+    if o.passages == "bundled" {
+        todo = trials(&bundled(), o.per_place.max(2), &mut rng, o.decoys.max(ENOUGH + 3), o.twice.max(2));
+    } else if o.passages == "auto" {
+        let short: Vec<(&str, usize)> = [("planted", "planted change(s)"), ("decoy", "decoy(s)"), ("said twice", "passage(s) saying two things")].iter()
+            .filter_map(|(g, _)| (count(&todo, g) < ENOUGH).then(|| (*g, ENOUGH - count(&todo, g)))).collect();
+        if !short.is_empty() {
+            let said: Vec<String> = short.iter().map(|(g, need)| format!("{} {}", ENOUGH - need, match *g { "planted" => "planted change(s)", "decoy" => "decoy(s)", _ => "passage(s) saying two things" })).collect();
+            println!("this repository gives {}, fewer than the {} of each a reader needs to meet the bar: the passages that come with this tool make up the rest",
+                     said.join(", "), ENOUGH);
             used = "repo and bundled";
+            let extra = trials(&bundled(), 2, &mut Rng::new(o.seed), ENOUGH + 3, 2);
+            for (g, need) in &short {
+                let mut add: Vec<Map<String, Value>> = extra.iter().filter(|t| group(&kind(t)) == *g).take(*need).cloned().collect();
+                if *g == "planted" {          // with the unchanged control of each passage planted in
+                    let facts: Vec<String> = add.iter().map(|t| s(&Value::Object(t.clone()), "fact").to_string()).collect();
+                    add.extend(extra.iter().filter(|t| kind(t) == "unchanged" && facts.contains(&s(&Value::Object((*t).clone()), "fact").to_string())).cloned());
+                }
+                todo.extend(add);
+            }
         }
-        sources.extend(bundled());
-        let mut rng = Rng::new(o.seed);
-        todo = trials(&sources, o.per_place.min(2).max(if o.passages == "bundled" { 2 } else { 1 }), &mut rng, o.decoys, o.twice);
     }
     if todo.is_empty() {
         return Err("no place read by an agent whose value occurs literally in it: nothing to plant (--passages bundled measures on the passages that come with this tool)".into());
@@ -651,5 +666,20 @@ mod tests {
             .map(|t| (t["place"].as_str().unwrap().to_string(), t["fact"].as_str().unwrap().to_string())).collect();
         assert!(!got.contains(&("methods.md::Start".into(), "functions".into())));     // it names `connect`, which is one of the functions
         assert!(got.contains(&("methods.md::Methods".into(), "functions".into())) && got.contains(&("functions.md::Functions".into(), "methods".into())));
+    }
+}
+
+#[cfg(test)]
+mod enough {
+    use super::*;
+
+    /// The passages that come with this tool can make up every kind of trial a repository is short of.
+    #[test]
+    fn the_bundled_passages_give_enough_of_each_kind() {
+        let todo = trials(&bundled(), 2, &mut Rng::new(0), ENOUGH + 3, 2);
+        let n = |k: &str| todo.iter().filter(|t| t["kind"] == k).count();
+        let planted = todo.iter().filter(|t| !["unchanged", "decoy", "said twice"].contains(&t["kind"].as_str().unwrap())).count();
+        println!("planted {} decoys {} twice {}", planted, n("decoy"), n("said twice"));
+        assert!(planted >= ENOUGH && n("decoy") >= ENOUGH && n("said twice") >= ENOUGH);
     }
 }
