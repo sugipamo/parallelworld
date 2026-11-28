@@ -223,8 +223,11 @@ def serve(calls):
 result = {"num_turns": 3, "total_cost_usd": 0.1, "result": "done", "subtype": "success", "is_error": False}
 if env.get("PW_TOOLS") == "find":
     job = "repair" if "CANNOT BE READ" in prompt else "new" if "Task. Find things" in prompt else "further"
-    step = plan.get(job, {})
     told = json.load(open(env["PW_DISCOVER_FACTS"]))
+    on_file = {f["name"] for f in (json.load(open("pw-facts.json")) if os.path.exists("pw-facts.json") else [])}
+    if job == "further" and not any(f["name"] in on_file for f in told):
+        job = "follow"                                    # (further places of new facts, in the same run)
+    step = plan.get(job, {})
     entry.update(job=job, told=told)
     # the place left out of what the session was told, as a control: the file it is in
     declared = json.load(open("pw-facts.json")) if os.path.exists("pw-facts.json") else []
@@ -458,10 +461,15 @@ def test_what_a_blind_reader_confirms_is_merged_into_the_declaration(run, tmp_pa
                  "app.py::NAMES": {"object": '["a", "b"]', "quote": 'NAMES = ["b", "a"]'},
                  "notes.md": {"object": '["a"]', "quote": "Try `a`."},
                  "guide.md::Names": {"object": '["a", "b"]', "quote": "The names are `a` and `b`."},
-                 "guide.md::Threshold": {"why": "it is about another threshold"}}}
+                 "guide.md::Threshold": {"why": "it is about another threshold"}},
+        "follow": {"lines": [{"started": True}, {"finished": "class"}, {"finished": "names"}]}}
     r, sessions = run(plan, "--new", "--apply")
     out = r.stdout
-    assert {s.get("job") for s in sessions} == {"further", "new", None}
+    assert {s.get("job") for s in sessions} == {"further", "new", "follow", None}
+    follow = next(s for s in sessions if s.get("job") == "follow")
+    assert [f["name"] for f in follow["told"]] == ["class", "names"]                     # the new facts kept, as they would be declared
+    assert "looking for further places of the new fact(s) class, names with m (one more session, at most $1; --no-follow leaves this out)" in out
+    assert "no further place of class, names proposed" in out
     assert "looking for further places of declared facts, new facts with m" in out and "hidden known places" not in out   # (one place: no control)
     assert all("error" not in x for s in sessions for x in s.get("replies", [])), [s.get("replies") for s in sessions]
     assert "   drop other.md::Budget  says 14\n        The budget is 14 dollars.\n        a blind reader says the place does not state this: it is about the budget\n" in out
@@ -478,6 +486,37 @@ def test_what_a_blind_reader_confirms_is_merged_into_the_declaration(run, tmp_pa
          "places": [{"at": "app.py::NAMES", "read": {"python": "strings", "sort": True}}, {"at": "notes.md", "some": True}, "guide.md::Names"]}]
     check = subprocess.run([PW, "check", "--repo", str(repo), "--unconfirmed", "warn"], capture_output=True, text=True)
     assert check.returncode in (0, 1) and "could not" not in check.stdout + check.stderr, check.stdout + check.stderr
+
+
+def test_a_new_fact_is_looked_for_further_in_the_same_run(run, tmp_path):
+    """What --new takes is a fact with the places one search came back with: where else it is
+    stated is looked for at once, with what was kept as what is known (#24). A run that keeps
+    nothing is remembered as that, for --apply-last."""
+    repo = files(tmp_path, [], **{"a.rs": 'const P: &str = "system.function.";\n', "b.py": 'P = "system.function."\n',
+                                  "c.rs": 'if t.starts_with("system.function.") {}\n'})
+    plan = {"new": {"calls": [
+                ["new_fact", {"name": "prefix", "type": "String", "gloss": "the topic prefix", "places": [
+                    {"at": "a.rs", "value": "system.function.", "quote": 'const P: &str = "system.function.";'},
+                    {"at": "b.py", "value": "system.function.", "quote": 'P = "system.function."'}]}],
+                ["finished", {"searched": "everywhere"}]]},
+            "follow": {"calls": [
+                ["add_place", {"fact": "prefix", "at": "c.rs", "value": "system.function.", "quote": 'if t.starts_with("system.function.") {}'}],
+                ["finished", {"fact": "prefix", "searched": "the rest"}]]},
+            "read": {"a.rs": {"object": '"system.function."', "quote": 'const P: &str = "system.function.";'},
+                     "b.py": {"object": '"system.function."', "quote": 'P = "system.function."'},
+                     "c.rs": {"object": '"system.function."', "quote": 'if t.starts_with("system.function.") {}'}}}
+    r, sessions = run(plan, "--new")
+    assert [s["job"] for s in sessions if s.get("job")] == ["new", "follow"], r.stdout
+    assert "\nplace(s) of: prefix\n   keep c.rs  says \"system.function.\"\n" in r.stdout and "1 of 1 further place(s) of the new fact(s) kept" in r.stdout
+    assert r.returncode == 0 and (repo / "pw-facts.json").read_text() == "[]"
+    r, sessions = run({}, "--apply-last")
+    assert sessions == [] and "kept: prefix at a.rs\nkept: prefix at b.py\nkept: prefix at c.rs\n" in r.stdout
+    assert [p for f in json.loads((repo / "pw-facts.json").read_text()) for p in f["places"]] == ["a.rs", "b.py", "c.rs"]
+
+    r, sessions = run({"new": {"lines": [{"started": True}, {"finished": ""}]}}, "--new", "--no-follow")
+    assert "nothing proposed" in r.stdout
+    r, sessions = run({}, "--apply-last")
+    assert r.returncode == 0 and sessions == [] and "kept no place: there is nothing to write" in r.stdout and "seconds ago" in r.stdout
 
 
 def test_what_there_is_nothing_to_do_for(run, tmp_path):

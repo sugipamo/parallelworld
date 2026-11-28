@@ -1029,6 +1029,50 @@ fn broken_places(repo: &Path, lean_dir: &Path, facts: &[Value]) -> R<Vec<(String
         .collect())
 }
 
+/// The proposed places, by fact, each with what became of it.
+fn show_verdicts(base: &[Value], added: &[(String, Value)], verdicts: &[Verdict], was: &HashMap<(String, String), String>) {
+    let by: HashMap<(&str, &str), &Verdict> = verdicts.iter().map(|v| ((v.fact.as_str(), v.at.as_str()), v)).collect();
+    let declared: HashSet<&str> = base.iter().map(|f| s(f, "name")).collect();
+    let mut names: Vec<&str> = vec![];
+    for (n, _) in added {
+        if !names.contains(&n.as_str()) {
+            names.push(n);
+        }
+    }
+    for name in names {
+        let places: Vec<&Value> = added.iter().filter(|(n, _)| n == name).map(|(_, p)| p).collect();
+        println!("\n{}: {}", if declared.contains(name) { "place(s) of" } else { "new fact" }, name);
+        for p in &places {
+            let v = by[&(name, s(p, "at"))];
+            let mark = if v.kept { "keep" } else if v.answered { "drop" } else { "????" };
+            let moved = was.get(&(name.to_string(), s(p, "at").to_string())).map(|old| format!("  (instead of {})", old)).unwrap_or_default();
+            println!("   {} {}{}  {} {}{}", mark, s(p, "at"), moved, if truthy(p.get("some")) { "lists in part" } else { "says" },
+                     cut(&pyjson(&p["value"], false), 100), if truthy(p.get("read")) { "  (computed)" } else { "" });
+            println!("        {}", cut(s(p, "quote"), 160));
+            if let Some(rd) = p.get("read").filter(|r| r.is_object()) {
+                println!("        read: {}", pyjson(rd, false));          // as it would go into pw-facts.json
+            }
+            println!("        {}", cut(&v.why, 300));
+        }
+        let whole: Vec<Value> = places.iter().filter(|p| by[&(name, s(p, "at"))].kept && !truthy(p.get("some"))).map(|p| (*p).clone()).collect();
+        if !declared.contains(name) && !agree(&whole) {
+            println!("   the kept places do not state the same value");
+        }
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// A run without --apply that kept nothing: said so, so that --apply-last does not seem to have lost it.
+fn keep_nothing(repo: &Path) -> R<()> {
+    let to = last_path(repo);
+    std::fs::create_dir_all(to.parent().unwrap()).map_err(|e| format!("{}: {}", to.display(), e))?;
+    std::fs::write(&to, serde_json::to_string(&json!({ "repo": repo.display().to_string(), "nothing": true, "when": now_secs() })).unwrap())
+        .map_err(|e| format!("{}: {}", to.display(), e))
+}
+
 /// Where a run without --apply keeps what it would have written: outside the repository.
 fn last_path(repo: &Path) -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
@@ -1054,7 +1098,7 @@ fn keep_last(repo: &Path, facts_path: &Path, fin: &[Value], kept: &[(String, Str
         .collect();
     let files: Map<String, Value> = kept.iter().map(|(_, at)| at.split("::").next().unwrap_or("").to_string())
         .map(|f| (f.clone(), json!(digest(&repo.join(&f))))).collect();
-    let last = json!({ "repo": repo.display().to_string(), "facts": digest(facts_path), "files": files, "write": fin,
+    let last = json!({ "repo": repo.display().to_string(), "when": now_secs(), "facts": digest(facts_path), "files": files, "write": fin,
                        "kept": kept.iter().map(|(n, at)| json!([n, at])).collect::<Vec<_>>(), "readings": readings });
     let to = last_path(repo);
     std::fs::create_dir_all(to.parent().unwrap()).map_err(|e| format!("{}: {}", to.display(), e))?;
@@ -1066,6 +1110,12 @@ fn write_last(repo: &Path, lean_dir: &Path) -> R<i32> {
     let from = last_path(repo);
     let text = std::fs::read_to_string(&from).map_err(|_| "there is no result of a run without --apply to write here: run pw discover first".to_string())?;
     let last: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {}", from.display(), e))?;
+    if truthy(last.get("nothing")) {
+        let ago = now_secs().saturating_sub(last["when"].as_u64().unwrap_or(0));
+        let ago = if ago < 120 { format!("{} seconds", ago) } else if ago < 7200 { format!("{} minutes", ago / 60) } else { format!("{} hours", ago / 3600) };
+        println!("the last run without --apply ({} ago) kept no place: there is nothing to write", ago);
+        return Ok(0);
+    }
     let path = repo.join(FACTS);
     if digest(&path) != s(&last, "facts") {
         return Err(format!("{} has changed since that run: its result may not fit it any more. Run pw discover again", FACTS));
@@ -1098,7 +1148,7 @@ fn pretty(v: &Value) -> String {
     String::from_utf8(out).expect("JSON is UTF-8") + "\n"
 }
 
-const USAGE: &str = "pw discover [--repo DIR] [--lean-dir DIR] [--model M] [--confirm-model M] [--budget 5] [--new] [--only repair|further|new] [--no-controls] [--seed N] [--apply | --apply-last]";
+const USAGE: &str = "pw discover [--repo DIR] [--lean-dir DIR] [--model M] [--confirm-model M] [--budget 5] [--new] [--only repair|further|new] [--no-controls] [--seed N] [--no-follow] [--apply | --apply-last]";
 
 pub const HELP: &str = "pw discover: have an agent look after the places of the declared facts
 
@@ -1109,7 +1159,9 @@ pub const HELP: &str = "pw discover: have an agent look after the places of the 
                          reader (default: pw maintain's second model)
   --budget DOLLARS       per session (default: 5)
   --new                  also have the agent propose things that are not declared yet. Without this,
-                         only what is declared is looked after
+                         only what is declared is looked after. A new fact that is kept is then
+                         looked for further, in the same run (one more session)
+  --no-follow            do not look further for the places of new facts kept
   --only repair|further|new
                          do one thing only: repair declared places that cannot be read, look for
                          further places of declared facts, or propose new facts
@@ -1127,7 +1179,7 @@ pub fn command(args: &[String]) -> R<i32> {
     }
     let (o, rest) = crate::agent_opts(args, USAGE)?;
     let budget = if args.iter().any(|a| a == "--budget") { o.budget } else { 5.0 };
-    let (mut want_new, mut only, mut controls, mut seed, mut apply, mut apply_last) = (false, None::<String>, true, None::<u64>, false, false);
+    let (mut want_new, mut only, mut controls, mut seed, mut apply, mut apply_last, mut follow) = (false, None::<String>, true, None::<u64>, false, false, true);
     for (k, v) in rest {
         let flag = |on: &mut bool, to: bool| if v.is_empty() { *on = to; Ok(()) } else { Err(format!("unknown argument {}; {}", v, USAGE)) };
         match k.as_str() {
@@ -1135,6 +1187,7 @@ pub fn command(args: &[String]) -> R<i32> {
             "--no-controls" => flag(&mut controls, false)?,
             "--apply" => flag(&mut apply, true)?,
             "--apply-last" => flag(&mut apply_last, true)?,
+            "--no-follow" => flag(&mut follow, false)?,
             "--only" if ["repair", "further", "new"].contains(&v.as_str()) => only = Some(v),
             "--only" => return Err(format!("--only is one of repair, further, new; {}", USAGE)),
             "--seed" => seed = Some(v.parse::<i64>().map_err(|_| "--seed is a number".to_string())? as u64),
@@ -1237,39 +1290,42 @@ pub fn command(args: &[String]) -> R<i32> {
                 std::fs::copy(repo.join(LOG), &record).map_err(|e| format!("{}: {}", LOG, e))?;
             }
         }
-        let (fin, verdicts, runs) = confirm(repo, lean_dir, &facts, &proposals, &o.second, budget, &record)?;
-        let by: HashMap<(&str, &str), &Verdict> = verdicts.iter().map(|v| ((v.fact.as_str(), v.at.as_str()), v)).collect();
-        let declared: HashSet<&str> = facts.iter().map(|f| s(f, "name")).collect();
-        let mut names: Vec<&str> = vec![];
-        for (n, _) in &added {
-            if !names.contains(&n.as_str()) {
-                names.push(n);
-            }
-        }
-        for name in names {
-            let places: Vec<&Value> = added.iter().filter(|(n, _)| n == name).map(|(_, p)| p).collect();
-            println!("\n{}: {}", if declared.contains(name) { "place(s) of" } else { "new fact" }, name);
-            for p in &places {
-                let v = by[&(name, s(p, "at"))];
-                let mark = if v.kept { "keep" } else if v.answered { "drop" } else { "????" };
-                let moved = was.get(&(name.to_string(), s(p, "at").to_string())).map(|old| format!("  (instead of {})", old)).unwrap_or_default();
-                println!("   {} {}{}  {} {}{}", mark, s(p, "at"), moved, if truthy(p.get("some")) { "lists in part" } else { "says" },
-                         cut(&pyjson(&p["value"], false), 100), if truthy(p.get("read")) { "  (computed)" } else { "" });
-                println!("        {}", cut(s(p, "quote"), 160));
-                if let Some(rd) = p.get("read").filter(|r| r.is_object()) {
-                    println!("        read: {}", pyjson(rd, false));          // as it would go into pw-facts.json
-                }
-                println!("        {}", cut(&v.why, 300));
-            }
-            let whole: Vec<Value> = places.iter().filter(|p| by[&(name, s(p, "at"))].kept && !truthy(p.get("some"))).map(|p| (*p).clone()).collect();
-            if !declared.contains(name) && !agree(&whole) {
-                println!("   the kept places do not state the same value");
-            }
-        }
+        let (mut fin, verdicts, runs) = confirm(repo, lean_dir, &facts, &proposals, &o.second, budget, &record)?;
+        show_verdicts(&facts, &added, &verdicts, &was);
         let unanswered = verdicts.iter().filter(|v| !v.answered).count();
         kept = verdicts.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
         failed = failed || unanswered > 0 || runs.iter().any(|r| r.error.is_some());
         println!("\n{} of {} proposed place(s) kept, {} dropped, {} not checked", kept.len(), verdicts.len(), verdicts.len() - kept.len() - unanswered, unanswered);
+        // a new fact taken: where else is it stated? (nothing of it is known that could be hidden as a control)
+        let declared: HashSet<&str> = facts.iter().map(|f| s(f, "name")).collect();
+        // (of the new facts kept, those that are declared by what was kept: one kept place alone does not declare a fact)
+        let fresh: Vec<String> = fin.iter().map(|f| s(f, "name").to_string())
+            .filter(|n| !declared.contains(n.as_str()) && kept.iter().any(|(k, _)| k == n)).collect();
+        if follow && !fresh.is_empty() {
+            let shown: Vec<Value> = fin.iter().filter(|f| fresh.iter().any(|n| n == s(f, "name"))).cloned().collect();
+            println!("\nlooking for further places of the new fact(s) {} with {} (one more session, at most ${}; --no-follow leaves this out)",
+                     fresh.join(", "), model, budget);
+            let (more, run) = further(repo, model, &shown, budget, &[]);
+            println!("   further: {} turns, ${}", run.turns, run.cost);
+            for problem in &run.problems {
+                failed = true;
+                println!("   further: INCOMPLETE: {}", problem);
+            }
+            let (_, added2) = merge(&fin, &more);
+            if added2.is_empty() {
+                println!("   no further place of {} proposed", fresh.join(", "));
+            } else {
+                let (fin2, verdicts2, runs2) = confirm(repo, lean_dir, &fin, &more, &o.second, budget, &record)?;
+                show_verdicts(&fin, &added2, &verdicts2, &HashMap::new());
+                let unanswered = verdicts2.iter().filter(|v| !v.answered).count();
+                let kept2: Vec<(String, String)> = verdicts2.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
+                failed = failed || unanswered > 0 || runs2.iter().any(|r| r.error.is_some());
+                println!("\n{} of {} further place(s) of the new fact(s) kept, {} dropped, {} not checked", kept2.len(), verdicts2.len(),
+                         verdicts2.len() - kept2.len() - unanswered, unanswered);
+                kept.extend(kept2);
+                fin = fin2;
+            }
+        }
         if apply && !kept.is_empty() {
             std::fs::write(&path, pretty(&json!(fin))).map_err(|e| format!("{}: {}", path.display(), e))?;
             let declared = kernel::declared(&path)?;
@@ -1282,9 +1338,13 @@ pub fn command(args: &[String]) -> R<i32> {
             println!("nothing was written. To write the kept places as shown, without searching again: pw discover --apply-last");
             println!("(that takes this result as long as {} and the files of those places are as they are now; --apply searches again, and costs again)", FACTS);
         } else if !apply {
+            keep_nothing(repo)?;
             println!("nothing was written: no place was kept");
         }
     } else {
+        if !apply {
+            keep_nothing(repo)?;
+        }
         println!("\nnothing proposed{}", if failed { " (but the search was incomplete: this does not mean there is nothing)" } else { "" });
     }
     let repaired: HashSet<(String, String)> = kept.iter().filter_map(|k| was.get(k).map(|old| (k.0.clone(), old.clone()))).collect();
