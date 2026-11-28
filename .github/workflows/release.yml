@@ -15,7 +15,9 @@ name: release
 #                                 published once; bump it (rust/Cargo.toml and CHANGES.md: a
 #                                 declared fact keeps the two the same)
 #
-# It can also be started by hand. The commit it adds changes rust/release.txt only.
+# It can also be started by hand. The commit it adds changes rust/release.txt only; the release
+# then also gets pin.txt, naming that commit (pw init of the published executable pins it, so
+# that the CI job it writes takes the published executable instead of building one).
 
 on:
   push:
@@ -108,6 +110,9 @@ jobs:
             if git push -q origin main; then
               # the commit a user pins is this one: have it checked as any other push is
               gh workflow run decisions.yml --repo "$GITHUB_REPOSITORY" --ref main
+              # and the release says which it is, for pw init of the published executable to pin
+              echo "commit=$(git rev-parse HEAD)" > out/pin.txt
+              gh release upload "v$VERSION" out/pin.txt --clobber --repo "$GITHUB_REPOSITORY"
               exit 0
             fi
             sleep $((attempt * 5))

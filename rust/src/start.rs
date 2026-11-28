@@ -26,7 +26,7 @@ struct Step<'a> {
 
 /// Run this executable with `args`, in the open: what it prints is what the user sees. Its exit status.
 fn run(args: &[String]) -> R<i32> {
-    let status = Command::new(agent::me()).args(args).status().map_err(|e| format!("{}: {}", agent::me(), e))?;
+    let status = Command::new(agent::me()).args(args).env("PW_START", "1").status().map_err(|e| format!("{}: {}", agent::me(), e))?;
     Ok(status.code().unwrap_or(2))
 }
 

@@ -464,6 +464,17 @@ jobs:
 /// A first step for a repository that does not use this yet: an empty declaration, the line that
 /// keeps both sides of the record when branches merge, and a CI job that runs the check. Nothing
 /// that is there already is changed.
+/// The commit of this tool that names this executable's release (the release's pin.txt), if it
+/// can be asked: the release workflow publishes it once that commit is on main.
+fn released_at() -> Option<String> {
+    let base = std::env::var("PW_RELEASES").unwrap_or_else(|_| "https://github.com/sugipamo/parallelworld/releases".into());
+    let url = format!("{}/download/v{}/pin.txt", base, env!("CARGO_PKG_VERSION"));
+    let out = std::process::Command::new("curl").args(["-fsSL", "--max-time", "10", &url]).output().ok().filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let commit = text.lines().find_map(|l| l.strip_prefix("commit="))?.trim().to_string();
+    regex::Regex::new(r"^[0-9a-f]{40}$").unwrap().is_match(&commit).then_some(commit)
+}
+
 fn init(args: &[String]) -> R<i32> {
     let (mut repo, mut pin, mut action) = (".".to_string(), None, "sugipamo/parallelworld".to_string());
     let mut i = 0;
@@ -484,7 +495,7 @@ fn init(args: &[String]) -> R<i32> {
     }
     // the commit to pin the action at: given; or the one this tool's own checkout is at; or the
     // one this executable was built from (a published one, or one installed on its own)
-    let mut built_from = false;
+    let (mut built_from, mut named) = (false, false);
     let pin = match pin {
         Some(p) => p,
         None => {
@@ -494,7 +505,11 @@ fn init(args: &[String]) -> R<i32> {
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
             match head {
                 Some(h) => h,
-                None if !env!("PW_COMMIT").is_empty() => { built_from = true; env!("PW_COMMIT").to_string() }
+                None if !env!("PW_COMMIT").is_empty() => match released_at() {
+                    // the commit whose rust/release.txt names this executable: the job takes it, and builds nothing
+                    Some(c) => { named = true; c }
+                    None => { built_from = true; env!("PW_COMMIT").to_string() }
+                },
                 None => return Err("say which commit of this tool the CI job is to use: --pin COMMIT (this build is not in a checkout to take it from)".into()),
             }
         }
@@ -531,9 +546,14 @@ fn init(args: &[String]) -> R<i32> {
     for line in &said {
         println!("{}", line);
     }
-    println!("\nThe CI job uses {}@{}{}.", action, &pin[..12], if built_from { " (the commit this executable was built from)" } else { "" });
+    println!("\nThe CI job uses {}@{}{}.", action, &pin[..12],
+             if named { " (the commit that names this executable's release: the job takes the published executable)" }
+             else if built_from { " (the commit this executable was built from)" } else { "" });
     if built_from {
         println!("A later commit whose rust/release.txt names this version lets the job take the published executable instead of building it (about a minute and a half).");
+    }
+    if std::env::var_os("PW_START").is_some() {
+        return Ok(0);                       // (pw start takes the next steps itself)
     }
     println!("Next:");
     println!("  1. declare what this repository states in more than one place, in pw-facts.json (docs/spec.md, section 2),");

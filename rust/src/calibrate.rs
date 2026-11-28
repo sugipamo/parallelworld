@@ -69,7 +69,9 @@ fn whole(text: &str, tok: &str) -> Vec<(usize, usize)> {
         return vec![];
     }
     text.match_indices(tok).filter(|(i, _)| {
-        let before = text[..*i].chars().next_back().map_or(false, edge);
+        // (a roff font escape, \fB in \fBmin\fR, is markup: the word starts after it)
+        let roff = text[..*i].len() >= 3 && { let b = text[..*i].as_bytes(); b[b.len() - 3] == b'\\' && b[b.len() - 2] == b'f' && b[b.len() - 1].is_ascii_uppercase() };
+        let before = !roff && text[..*i].chars().next_back().map_or(false, edge);
         let after = text[i + tok.len()..].chars().next().map_or(false, edge);
         !before && !after
     }).map(|(i, _)| (i, i + tok.len())).collect()
@@ -625,6 +627,13 @@ mod tests {
                 let p = planted.as_array().unwrap();
                 assert!(p.len() == 3 && p.iter().all(|e| changed.contains(&format!("`{}`", e.as_str().unwrap()))));   // an entry inside another changes with it
             }
+        }
+        // an entry set in a roff font (\fBmin\fR) is the entry, and is renamed where it stands
+        let man = "accept units \\fBns\\fR, \\fBms\\fR, \\fBmin\\fR, and \\fBh\\fR.\n";
+        assert!(has(man, "min") && has(man, "h") && !has("\\fBminutes\\fR", "min"));
+        for (_, changed, planted) in mutants(man, &json!(["h", "min", "ms", "ns"]), &mut Rng::new(1), 4) {
+            for e in planted.as_array().unwrap() { assert!(has(&changed, e.as_str().unwrap()), "{} {}", changed, e); }
+            for e in ["h", "min", "ms", "ns"] { assert!(!has(&changed, e) || planted.as_array().unwrap().contains(&json!(e)), "{} still has {}", changed, e); }
         }
         assert!(same(&json!(["b", "a"]), &json!(["a", "b"])) && !same(&json!(["a"]), &json!(["a", "b"])) && same(&json!(14), &json!(14)) && !same(&json!("14"), &json!(14)));
     }

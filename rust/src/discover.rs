@@ -125,6 +125,8 @@ What to report for a place
     {"table": "Mode"}       every cell of that column of the one table in a Markdown place that has
                             it; with "row": "safe", the one cell of the row whose first cell is safe
   with "as" (string, nat, int, permille), and "sort": true for a list, as needed.
+  A list read by a pattern or a structure is compared with its entries sorted alphabetically:
+  for such a list, say so in the gloss ("the units accepted, sorted alphabetically").
   Read the place that really determines the thing, even if it writes the value differently:
   do not settle for another line that merely happens to spell it the same way.
   Never spell the value itself in the pattern. Write what stands around it, and let the group
@@ -571,6 +573,21 @@ fn error(e: impl Into<String>) -> Value {
 }
 
 /// One tool call: what it says back to the agent. What is kept goes to PW_OUT, one line each.
+/// A list read by a pattern or a structure is compared sorted (the entries in alphabetical
+/// order). A blind reader gives the list as the gloss asks for it, and otherwise in the order the
+/// place lists them: unless the gloss says the list is sorted, the two differ, and the place would
+/// be dropped for it.
+fn in_order(typ: &str, gloss: &str, place: &Value) -> R<()> {
+    let computed = place.get("read").map_or(false, |r| r.is_object() && truthy(r.get("sort")));
+    let says = { let g = gloss.to_lowercase(); g.contains("sorted") || g.contains("alphabetical") };
+    if typ.starts_with("List ") && computed && !says {
+        return Err("a list read by a pattern or a structure is compared with its entries sorted alphabetically, and a blind \
+                    reader is shown the gloss: say in the gloss that the list is sorted alphabetically (\"..., sorted \
+                    alphabetically\"), or leave the pattern out and let a reader read the place".into());
+    }
+    Ok(())
+}
+
 pub fn call_find(name: &str, args: &Value) -> Value {
     let required: &[&str] = match name {
         "finished" => &[],
@@ -618,7 +635,7 @@ pub fn call_find(name: &str, args: &Value) -> Value {
             if some && !s(f, "type").starts_with("List ") {
                 return error("only a list can be stated in part");
             }
-            let mut place = match screen(repo, s(f, "type"), &at, &args["value"], &arg("quote"), &How::of(args)) {
+            let mut place = match screen(repo, s(f, "type"), &at, &args["value"], &arg("quote"), &How::of(args)).and_then(|p| in_order(s(f, "type"), s(f, "gloss"), &p).map(|_| p)) {
                 Ok(p) => p,
                 Err(e) => return error(e),
             };
@@ -643,7 +660,7 @@ pub fn call_find(name: &str, args: &Value) -> Value {
                 return error(format!("{} is already listed for this fact", at));
             }
             let some = was.is_object() && truthy(was.get("some"));
-            let mut place = match screen(repo, s(f, "type"), &at, &args["value"], &arg("quote"), &How::of(args)) {
+            let mut place = match screen(repo, s(f, "type"), &at, &args["value"], &arg("quote"), &How::of(args)).and_then(|p| in_order(s(f, "type"), s(f, "gloss"), &p).map(|_| p)) {
                 Ok(p) => p,
                 Err(e) => return error(e),
             };
@@ -684,6 +701,7 @@ pub fn call_find(name: &str, args: &Value) -> Value {
                         return Err("only a list can be stated in part".into());
                     }
                     let mut place = screen(repo, &typ, s(&p, "at"), &p["value"], s(&p, "quote"), &How::of(&p))?;
+                    in_order(&typ, &gloss, &place)?;
                     place["some"] = json!(truthy(p.get("some")));
                     Ok(place)
                 };
