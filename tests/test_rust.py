@@ -455,3 +455,35 @@ def test_start_takes_each_step_not_done_yet_and_goes_on_from_where_it_stopped(pw
     r = start()
     assert "Every place is read as it is now" in r.stdout and r.returncode == 0 and sessions() == []
     assert "Done. Nothing changed: there is nothing to commit." in r.stdout and "Commit" not in r.stdout       # (#23)
+
+
+def test_install_takes_a_published_executable_only_if_it_is_the_one_named(pw, tmp_path):
+    """install.sh: the latest release (or the one named), held against its SHA-256 before it is put in place."""
+    import hashlib
+    version = subprocess.run([pw, "version"], capture_output=True, text=True).stdout.split()[1]
+    releases = tmp_path / "releases"
+    def publish(where, binary):
+        d = releases / where
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "release.txt").write_text(f"version={version}\nsha256={hashlib.sha256(open(binary, 'rb').read()).hexdigest()}\n")
+    asset = releases / "download" / f"v{version}" / f"pw-{version}-linux-x86_64"
+    asset.parent.mkdir(parents=True)
+    shutil.copy(pw, asset)
+    publish(f"download/v{version}", asset)
+    publish("latest/download", asset)
+    install = lambda *a, **env: subprocess.run(["sh", os.path.join(ROOT, "install.sh"), *a], capture_output=True, text=True,
+                                               env={**os.environ, "PW_RELEASES": f"file://{releases}", "PW_INSTALL_DIR": str(tmp_path / "bin"), **env})
+    r = install(PATH="/usr/bin:/bin")
+    assert r.returncode == 0 and f"installed pw {version} at {tmp_path / 'bin' / 'pw'}" in r.stdout and "is not on PATH" in r.stdout, r.stderr
+    assert subprocess.run([str(tmp_path / "bin" / "pw"), "version"], capture_output=True, text=True).stdout.startswith(f"parallelworld {version}\n")
+    os.remove(tmp_path / "bin" / "pw")
+    r = install(version, PATH=f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    assert r.returncode == 0 and "is not on PATH" not in r.stdout and "Next, in the repository to look after: pw start" in r.stdout
+
+    os.remove(tmp_path / "bin" / "pw")
+    with open(asset, "ab") as fh:
+        fh.write(b"\0")                                                  # not the executable the release names
+    r = install()
+    assert r.returncode == 1 and "SHA-256 differs" in r.stderr and not (tmp_path / "bin" / "pw").exists()
+    r = install("v0.0.0")
+    assert r.returncode == 1 and "no release at" in r.stderr

@@ -2,6 +2,11 @@
 
 使う側（このリポジトリを固定して使っているリポジトリ）で何かが要る変更、判定が変わる変更だけを書く。`rust/Cargo.toml` の版は、読み手の指示文（`pw/reader.txt`）が変わるか、同じ宣言と記録に対する判定が変わるときに、0.x の x を上げる。
 
+## 0.17.5
+
+- 1 行で入れられる：`curl -fsSL https://raw.githubusercontent.com/sugipamo/parallelworld/main/install.sh | sh`。最新の公開版（`sh -s -- v0.17.5` で版を指定）を、その版が名指す SHA-256 と照らしてから `~/.local/bin/pw` に置く。クローンは要らない。
+- 動かすのは Linux だけと決めた（公開版は x86_64）。Linux 以外ではビルドも `ci/pw.sh` も、その理由を言って止まる。以前は macOS も対象としていたが、公開版はなく、Lean の取得も Linux 用だけだった。
+
 ## 0.17.4
 
 - 事実のほかの箇所が変わって読み直しを待っている（stale）あいだも、一部を挙げる箇所（`"some": true`）を、読めている箇所の値に含まれるかで確かめる。以前はそのあいだ確かめず、本文の変わっていない箇所まで `contained in a computed place: no` で `does not stand` と出ていた。比べるのは書き下した値どうしだけで、Lean には回さず、記録にも書かない。事実の状態（stale）は変わらない。`pw maintain` が、変わっていない箇所まで読み直そうとすることもなくなる（#25）。

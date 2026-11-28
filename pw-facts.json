@@ -230,5 +230,32 @@
     }
    }
   ]
+ },
+ {
+  "name": "version the install examples name",
+  "type": "String",
+  "gloss": "the version number (as 1.2.3, without the v of the tag) that the examples of installing one given release name: kept at the newest version of this tool",
+  "defined": {
+   "from": [
+    "version of this tool"
+   ],
+   "as": "fun v => v"
+  },
+  "places": [
+   {
+    "at": "README.md::入れて始める",
+    "read": {
+     "find": "sh -s -- v([0-9]+\\.[0-9]+\\.[0-9]+)",
+     "as": "string"
+    }
+   },
+   {
+    "at": "install.sh",
+    "read": {
+     "find": "sh -s -- v([0-9]+\\.[0-9]+\\.[0-9]+)",
+     "as": "string"
+    }
+   }
+  ]
  }
 ]

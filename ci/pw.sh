@@ -26,6 +26,7 @@ if [ "${1:-}" = --source-digest ]; then
     source_digest
     exit 0
 fi
+[ "$(uname -s)" = Linux ] || { echo "pw.sh: this tool runs on Linux only, not on $(uname -s)" >&2; exit 1; }
 dest=${1:-${XDG_CACHE_HOME:-$HOME/.cache}/parallelworld/bin}
 mkdir -p "$dest"
 

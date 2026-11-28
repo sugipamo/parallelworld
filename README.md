@@ -23,10 +23,23 @@
 
 実験の記録: [依存のある並列タスク](experiments/dependency/RESULTS.md)、[自己適用](experiments/selfcheck/RESULTS.md)、[過去の決定との矛盾](experiments/decisions/RESULTS.md)、[自然言語の決定の形式化](experiments/nl/RESULTS.md)、[コードでないファイル](experiments/artifacts/RESULTS.md)、[散文](experiments/prose/RESULTS.md)、[事実と箇所](experiments/facts/RESULTS.md)、[読み手の測定](experiments/calibration/RESULTS.md)、[箇所の探索](experiments/discovery/RESULTS.md)、[別のリポジトリで使う](experiments/external/RESULTS.md)、[何が乗らないかの調査](experiments/survey/RESULTS.md)、[履歴の再生](experiments/history/RESULTS.md)、[パターンの壊れ方](experiments/patterns/RESULTS.md)、[記録のマージ](experiments/merge/RESULTS.md)、[規模と所要時間](experiments/scale/RESULTS.md)、[Gate のふるいへの攻撃](experiments/gate/RESULTS.md)、[読み違えやすい文面での測定](experiments/hard/RESULTS.md)（最初の 7 つは削除した層の上で行ったもの。[experiments/README.md](experiments/README.md)）
 
+## 入れて始める
+
+Linux x86_64 で：
+
+```
+curl -fsSL https://raw.githubusercontent.com/sugipamo/parallelworld/main/install.sh | sh   # 最新の公開版を ~/.local/bin/pw に。SHA-256 を照らしてから置く
+cd 対象のリポジトリ
+pw start
+```
+
+- 版を決めて入れるなら `… | sh -s -- v0.17.5`。置き場所は `PW_INSTALL_DIR` で変えられる。入るのは `pw` の 1 ファイルだけで、消せばなくなる。
+- `pw start` は、済んでいない手順（準備、事実の提案、読み手の測定、読み、確認）を順に進める。エージェントを呼ぶ手順（`claude` の CLI が要る、課金あり）の前で、何に 1 セッションいくらまで使うかを言って止まる。
+
 ## 動かす
 
 ```
-cargo build --release --manifest-path rust/Cargo.toml   # 実行ファイル rust/target/release/pw。以下の pw はこれ（cargo install --path rust で PATH に置ける）
+cargo build --release --manifest-path rust/Cargo.toml   # ソースから：実行ファイル rust/target/release/pw。以下の pw はこれ（cargo install --path rust で PATH に置ける）
 pw start --repo .                       # 初めて使うリポジトリで：準備、事実の提案、読み手の測定、読み、確認を順に。費用のかかる手順の前で止まって、何にいくらまで使うかを言う
 pw check --repo .                       # 事実をいまのファイルで確かめ直す。通らないものがあれば終了コード 1。記録（pw-log.jsonl）には書かない
 pw check --repo . --verify              # 加えて、記録にある証明を Lean に通し直す（CI はこれを回す：.github/workflows/decisions.yml）
@@ -44,7 +57,7 @@ pw help COMMAND                         # 各コマンドの説明
 python -m pytest tests                  # テスト（pytest だけが要る。CI は requirements-test.txt の版とハッシュで固定している）
 ```
 
-動かすのは Linux と macOS。Windows には対応しない。
+動かすのは Linux だけ（公開版は x86_64。ほかの Linux ではソースからビルドする）。macOS と Windows には対応しない。
 
 宣言に定義（`defined`）があるとき、または `--lean always` で全部の比較を Lean に通すときは、`lean/lean-toolchain` と同じ版の Lean 4 が必要（このリポジトリ自身は定義を 1 つ宣言しているので要る）。定義がなければ Lean は要らない。`pw check --needs-lean` が yes か no で答える。`lake` が PATH にないときは `PW_LAKE` でパスを渡す。
 Lean が要るのに無い、または版が違うときは、`pw check` は何も確かめずに、理由を 1 行で言って終了コード 2 で止まる（`tests/test_lean_real.py` はスキップされる）。終了コードは、確かめて通らなければ 1、確かめられなければ 2（Lean が使えない、`pw-facts.json` が無い・書き方が違う）。
@@ -70,8 +83,8 @@ Lean は `lean/` の中では動かさない。`lean/` の中身を `~/.cache/pa
 ### 手元で
 
 ```
-export PATH="$(/path/to/parallelworld/ci/pw.sh | xargs dirname):$PATH"   # 公開済みの実行ファイルを取ってくる（なければビルドする）。cargo install --path rust でもよい
-export PATH="$(/path/to/parallelworld/ci/lean.sh):$PATH"              # 同じ版の Lean が PATH になく、定義を宣言しているとき
+curl -fsSL https://raw.githubusercontent.com/sugipamo/parallelworld/main/install.sh | sh   # 上の「入れて始める」と同じ
+export PATH="$(/path/to/parallelworld/ci/lean.sh):$PATH"              # 定義を宣言していて、同じ版の Lean が PATH にないとき（クローンが要る）
 cd 対象のリポジトリ
 pw start
 ```
