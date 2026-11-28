@@ -560,7 +560,7 @@ fn init(args: &[String]) -> R<i32> {
         return Ok(0);                       // (pw start takes the next steps itself)
     }
     println!("Next:");
-    println!("  1. declare what this repository states in more than one place, in pw-facts.json (docs/spec.md, section 2),");
+    println!("  1. declare what this repository states in more than one place, in pw-facts.json (pw help facts),");
     println!("     or have an agent propose facts: pw discover --repo {} --new --apply", repo);
     println!("  2. have the places read: pw maintain --repo {}   (a blind reader reads what no pattern can)", repo);
     println!("  3. commit pw-facts.json, pw-log.jsonl, .gitattributes and .github/workflows/facts.yml");
@@ -576,7 +576,7 @@ const USAGE: &str = "pw: keep what a repository states in several places saying 
                                               the readings nobody has confirmed; confirm or reject them
   pw init    [--repo DIR] [--pin COMMIT]      a first step for a repository that does not use this yet
   pw version
-  pw help [COMMAND]
+  pw help [COMMAND]                           (pw help facts: how pw-facts.json is written)
 
 With agents (the `claude` command; they cost money, and say what they spent):
   pw maintain  [--repo DIR]                   have a blind reader read what is not read yet
@@ -608,6 +608,41 @@ const CONFIRM_USAGE: &str = "pw confirm: let a person confirm what an agent said
   pw confirm [--repo DIR] --who NAME M:... M:...  confirm these readings (they hold for the text as it is)
   pw confirm [--repo DIR] --who NAME --reject M:...
 ";
+
+const FACTS_USAGE: &str = r#"pw help facts: how pw-facts.json declares what a repository states in several places
+
+pw-facts.json, at the root of the repository, is a list of facts. A fact is one thing (a default, a
+version, a limit, a list of names) and the places that state it:
+
+  [{"name": "default port", "type": "Nat",
+    "gloss": "the port the server listens on unless told otherwise",
+    "places": ["README.md::Running",
+               {"at": "src/config.py::PORT", "read": {"python": "value", "as": "nat"}}]}]
+
+  name      what the fact is called (a person reads it; keep it once chosen: the record is by name and type)
+  type      String, Nat, Int, List String or List Nat (a Lean type)
+  gloss     the question a blind reader of each place is asked: say what the value is, how it is
+            written (units, prefixes) and what it covers; changing it asks the readers again
+  places    each a path ("CHANGES.md"), or a part of a file: path::Heading (Markdown), path::NAME or
+            path::Class.method (Python), path::key.sub (JSON). A place without "read" is read by an
+            agent (pw maintain) or a person; one with "read" is computed
+  "some": true          the place lists only some entries of a list (each has to be in the whole)
+  "instructions": [{"is": VALUE, "by": "alice"}]   a value a person laid down; places are held against it
+  "defined": {"from": ["other fact"], "as": "fun xs => xs.length"}   a value that follows from other facts (needs Lean)
+
+Ways of reading ("read"):
+  {"find": "PORT = (\d+)", "as": "nat"}     a regular expression with one group, matching exactly once
+  {"find_all": "`(\w+)`", "sort": true}     every match, as a list; "within": "...(...)..." narrows where to look
+  {"python": "value" | "strings" | "keys" | "names"}   a literal, its strings, a dict's keys, the functions defined
+  {"data": "package.version"}               a dotted path into a TOML, JSON or YAML file ("keys": true for the keys)
+  {"rust": "value" | "strings" | "names" | "fields" | "arms", "item": "NAME"}
+  {"table": "Column"}                       a column of the one Markdown table in the place that has it
+  "as": string, nat, int or permille (0.9 read as 900); "sort": true compares a list sorted
+
+pw discover --new --apply has an agent propose facts, each place checked against its file; pw start does that
+for a repository with none. The whole account (in Japanese): docs/spec.md, section 2, in
+https://github.com/sugipamo/parallelworld
+"#;
 
 const MAINTAIN_USAGE: &str = "pw maintain: have the places read that are not read as they are now
 
@@ -731,7 +766,8 @@ fn main() {
     let usage = |which: Option<&str>| {
         print!("{}", match which { Some("check") => CHECK_USAGE, Some("confirm") => CONFIRM_USAGE, Some("init") => INIT_USAGE,
                                    Some("maintain") => MAINTAIN_USAGE, Some("calibrate") => CALIBRATE_USAGE, Some("propagate") => PROPAGATE_USAGE,
-                                   Some("start") => START_USAGE, Some("discover") => discover::HELP, _ => USAGE });
+                                   Some("start") => START_USAGE, Some("discover") => discover::HELP,
+                                   Some("facts") => FACTS_USAGE, _ => USAGE });
         std::process::exit(0)
     };
     match args.first().map(String::as_str) {

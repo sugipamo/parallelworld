@@ -112,7 +112,7 @@ pub fn command(args: &[String]) -> R<i32> {
         }
         run(&step.args)?;
         if declared(&repo)?.is_empty() {
-            println!("\nNo fact was taken. Declare what this repository states in more than one place in pw-facts.json (docs/spec.md, section 2), then run pw start again.");
+            println!("\nNo fact was taken. Declare what this repository states in more than one place in pw-facts.json (pw help facts says how), then run pw start again.");
             return Ok(1);
         }
     } else {

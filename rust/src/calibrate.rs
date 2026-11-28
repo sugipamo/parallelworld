@@ -594,6 +594,22 @@ pub fn calibrate(o: &CalOpts) -> R<i32> {
             format!("{} [{}, {}]", k, r[0], r[1])
         })).collect();
         println!("   95% bounds: {}", bounds.join(", "));
+        // what the rules make of it: whether this reader's blind readings count here
+        let bar = kernel::rules(&o.repo)?.get("a blind reader counts if measured").cloned().unwrap_or_default();
+        let at = |k: &str| bar.get(k).and_then(Value::as_f64);
+        let bound = |k: &str, i: usize| m.get(k).and_then(|v| v.get(i)).and_then(Value::as_f64);
+        let mut short = vec![];
+        if let (Some(x), Some(lo)) = (at("read at least"), bound("read rate", 0)) { if lo < x { short.push(format!("read rate at least {} (it is {:.3})", x, lo)); } }
+        if let (Some(x), Some(hi)) = (at("stuck at most"), bound("stuck rate", 1)) { if hi > x { short.push(format!("stuck rate at most {} (it is {:.3})", x, hi)); } }
+        if let (Some(x), Some(hi)) = (at("takes another thing for it at most"), bound("accept rate", 1)) { if hi > x { short.push(format!("accept rate at most {} (it is {:.3})", x, hi)); } }
+        if kernel::counts_here(&o.repo, &o.model) {
+            println!("\n{} meets the bar of pw-rules.json here: its blind readings count. Commit pw-calibration.json.", o.model);
+        } else if !short.is_empty() {
+            println!("\n{} does not meet the bar of pw-rules.json here yet: {}. Another run adds to these counts (pw calibrate --seed N, another N each time).",
+                     o.model, short.join(", "));
+        } else {
+            println!("\n{} does not meet the bar of pw-rules.json here yet.", o.model);
+        }
     }
     Ok(0)
 }

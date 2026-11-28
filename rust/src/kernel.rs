@@ -976,7 +976,7 @@ pub fn interval(k: f64, n: f64) -> (f64, f64) {
     (if k == 0.0 { 0.0 } else { beta_ppf(0.025, k, n - k + 1.0) }, if k == n { 1.0 } else { beta_ppf(0.975, k + 1.0, n - k) })
 }
 
-fn rules(cwd: &Path) -> R<Value> {
+pub fn rules(cwd: &Path) -> R<Value> {
     let own = cwd.join("pw-rules.json");
     let text = if own.exists() { std::fs::read_to_string(&own).map_err(|e| e.to_string())? } else { DEFAULT_RULES.to_string() };
     let rules: Value = serde_json::from_str(&text).map_err(|e| format!("pw-rules.json is not JSON: {}", e))?;
