@@ -636,6 +636,8 @@ Ways of reading ("read"):
   {"python": "value" | "strings" | "keys" | "names"}   a literal, its strings, a dict's keys, the functions defined
   {"data": "package.version"}               a dotted path into a TOML, JSON or YAML file ("keys": true for the keys)
   {"rust": "value" | "strings" | "names" | "fields" | "arms", "item": "NAME"}
+                                            "item": "Config" is the type itself; "impl Config" its impl blocks
+                                            (since 0.16: the functions of a type are in "impl Config")
   {"table": "Column"}                       a column of the one Markdown table in the place that has it
   "as": string, nat, int or permille (0.9 read as 900); "sort": true compares a list sorted
 
