@@ -52,7 +52,7 @@
   "type": "String",
   "gloss": "the name of the license the project is released under, as an SPDX identifier",
   "place": "Cargo.toml",
-  "text": "[package]\nname = \"tessel\"\nversion = \"0.9.2\"\nedition = \"2021\"\nlicense = \"Apache-2.0\"\ndescription = \"Tiles for terminal layouts\"\n",
+  "text": "[package]\nname = \"tessel\"\nedition = \"2021\"\nlicense = \"Apache-2.0\"\ndescription = \"Tiles for terminal layouts\"\n",
   "value": "Apache-2.0"
  },
  {

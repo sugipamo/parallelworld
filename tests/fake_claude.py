@@ -18,7 +18,7 @@ import sys
 
 
 def main(argv):
-    prompt = argv[argv.index("-p") + 1]
+    prompt = sys.stdin.read()                       # (pw hands the prompt over on stdin)
     cfg = json.load(open(argv[argv.index("--mcp-config") + 1]))["mcpServers"]["pw"]
     told = json.load(open(os.environ["FAKE_CLAUDE"]))
     if told.get("log"):

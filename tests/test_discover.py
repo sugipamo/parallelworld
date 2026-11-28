@@ -206,7 +206,7 @@ A searching session (PW_TOOLS=find) writes the plan's lines to PW_OUT, or makes 
 reader reads or declines each place it is shown as the plan's "read" says. Every session is logged."""
 import json, os, re, subprocess, sys
 args = sys.argv[1:]
-prompt = args[args.index("-p") + 1]
+prompt = sys.stdin.read()
 cfg = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["pw"]
 env = cfg["env"]
 plan = json.load(open(os.environ["FAKE_PLAN"]))

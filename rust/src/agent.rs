@@ -99,10 +99,20 @@ pub fn session_reading(prompt: &str, model: &str, budget: f64, env: &[(&str, Str
     let _ = std::fs::write(&cfg, json!({ "mcpServers": { "pw": { "command": me(), "args": ["mcp"], "env": envs } } }).to_string());
     let mut allowed: Vec<String> = own.iter().map(|t| t.to_string()).collect();
     allowed.extend(tools.iter().map(|t| format!("mcp__pw__{}", t)));
+    // the prompt goes in on stdin: a long place does not fit in one argument (the kernel's limit is 128 KiB)
     let r = Command::new(claude())
-        .args(["-p", prompt, "--model", model, "--tools", &own.join(","), "--mcp-config"]).arg(&cfg)
+        .args(["-p", "--model", model, "--tools", &own.join(","), "--mcp-config"]).arg(&cfg)
         .args(["--strict-mcp-config", "--allowedTools", &allowed.join(","), "--output-format", "json", "--max-budget-usd", &budget.to_string()])
-        .current_dir(cwd.unwrap_or(&work)).output();
+        .current_dir(cwd.unwrap_or(&work)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().and_then(|mut child| {
+            use std::io::Write;
+            let mut input = child.stdin.take().expect("stdin is piped");
+            let text = prompt.to_string();
+            let feed = std::thread::spawn(move || { let _ = input.write_all(text.as_bytes()); });
+            let out = child.wait_with_output();
+            let _ = feed.join();
+            out
+        });
     let _ = std::fs::remove_dir_all(&work);
     match r {
         Ok(o) => {
