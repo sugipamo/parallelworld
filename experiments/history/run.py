@@ -4,8 +4,8 @@
     python experiments/history/run.py carried [--rev RANGE] [--out FILE]
     python experiments/history/run.py late --repo DIR --rev REV [--facts FILE] [--record FILE] [--read MODEL] [--out FILE]
 
-`own`   This repository's own history. Every commit that has a checker is checked by its
-        own `python -m pw.check`, with the declaration, the record, the rules and the
+`own`   This repository's own history. Every commit that has a Python checker (up to 0.16) is
+        checked by its own `python -m pw.check`, with the declaration, the record, the rules and the
         calibration the commit itself carries: what CI said, or would have said, about the
         commit as it was pushed. (Recorded proofs are not run through Lean again: the
         question here is what a commit needed, not whether its record was tampered with.)
@@ -20,7 +20,7 @@
         declared from the start. Places read by a pattern are computed; a place an agent
         reads counts as read only for content that some reading in --record is of. With
         --read, a blind reader reads each such place whenever its content is one nobody has
-        read (as `pw.maintain` would have, commit after commit); the readings accumulate, so
+        read (by `pw maintain`, commit after commit, with no second model); the readings accumulate, so
         the same content is never read twice. People's instructions are left out of the
         declaration: nobody had laid anything down yet. The rules and the readers'
         measurements are those of --repo's working tree.
@@ -40,13 +40,12 @@ import tarfile
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))      # pwt: the tests' way of asking the pw executable
 
-from pw import maintain                             # noqa: E402
-from pw.check import FACTS                          # noqa: E402
-from pw.core import Kernel
-from pw.kernel import CALIBRATION, LOG, RULES, KernelError      # noqa: E402
-from pw.core import LEAN_DIR, LeanGate         # noqa: E402
+from pwt.core import Kernel, LEAN_DIR, LeanGate, pw_binary          # noqa: E402
+from pwt.kernel import CALIBRATION, LOG, RULES, KernelError         # noqa: E402
+
+FACTS = "pw-facts.json"
 
 
 def git(repo, *args, binary=False):
@@ -95,9 +94,15 @@ def hold(tree, facts, record, lean_dir, read=None, budget=3.0):
             wanted = [(d, u["at"]) for d in report["decisions"] for u in d.get("unread", [])
                       if agent(d, u["at"]) and not u.get("broken") and "disagree" not in u["why"] and not u.get("declined")]
             if wanted:
-                args = argparse.Namespace(lean_dir=lean_dir, budget=budget)
-                sessions = [{k: r.get(k) for k in ("places", "cost_usd", "turns", "error", "no answer")}
-                            for r in maintain.read_blind(kernel, tree, args, wanted, read, "history")]
+                # pw maintain, on the commit's tree with this record: it reads what nobody has read (and
+                # looks at what a pattern reads that no blind reader has, as it is now), with no second model
+                shutil.copy(scratch, os.path.join(tree, LOG))
+                shutil.copy(facts, os.path.join(tree, FACTS))
+                r = subprocess.run([pw_binary(), "maintain", "--repo", tree, "--lean-dir", lean_dir, "--model", read,
+                                    "--second-model", "", "--budget", str(budget)], capture_output=True, text=True)
+                shutil.copy(os.path.join(tree, LOG), scratch)
+                cost = sum(float(x) for x in re.findall(r"turns, \$([0-9.]+)", r.stdout))
+                sessions = [{"places": len(wanted), "cost_usd": round(cost, 2), "error": r.stderr.strip()[-300:] or None}]
                 report = kernel.recheck(tree)
         out = []
         if sessions:
