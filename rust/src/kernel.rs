@@ -1263,6 +1263,24 @@ pub fn recheck_fact(st: &mut State, judge: &Judge, fact: &Fact, cwd: &Path, give
         state = if unread.iter().any(|u| s(u, "why").contains("disagree")) { "disputed" } else { "stale" }.into();
         entry.insert("state".into(), json!(state));
         entry.insert("unread".into(), json!(unread));
+        // the fact waits for the places not read; a place that lists some entries is still held against
+        // what the places that are read give, so that whether it stands is said as it would be (#25).
+        // Only values written out are compared here, and nothing is put to Lean or recorded: the
+        // fact is decided once every place is read.
+        let written = |x: &str| serde_json::from_str::<Value>(x).ok().and_then(|v| v.as_array().cloned());
+        let terms: Vec<Option<Vec<Value>>> = whole.iter().map(|i| written(&reads(&places[*i]))).collect();
+        let whole_value = match &target {
+            Some(t) => written(t),
+            None if !terms.is_empty() && terms.iter().all(|x| x.is_some() && *x == terms[0]) => terms[0].clone(),
+            None => None,
+        };
+        if let Some(all) = whole_value {
+            for p in places.iter_mut().filter(|p| is_some(p)) {
+                if let Some(part) = written(&reads(p)) {
+                    p.insert("contained".into(), json!(part.iter().all(|e| all.contains(e))));
+                }
+            }
+        }
     } else if !waits.is_empty() {
         state = "waits".into();
         entry.insert("state".into(), json!(state));

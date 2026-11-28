@@ -997,3 +997,27 @@ def test_a_value_read_by_its_structure_is_written_back_as_the_file_writes_it(tmp
     (tmp_path / "pw-facts.json").write_text(json.dumps(facts))
     got = propagate(str(tmp_path), facts)
     assert "package.json" not in got["files"] and "not a list" in next(b["why"] for b in got["by hand"] if b["at"] == "package.json")
+
+
+def test_a_place_that_lists_some_entries_stands_while_another_place_waits_to_be_read(tmp_path):
+    """One place of a fact changed and is not read yet: the fact waits. A place that lists some of
+    the entries, unchanged, is still held against what the places that are read give (#25)."""
+    import json
+    from pwt.kernel import pattern
+    (tmp_path / "config.py").write_text('KEYS = ["functions", "include_paths", "tasks"]\n')
+    (tmp_path / "README.md").write_text("## Format\n\nThe keys are `functions`, `include_paths` and `tasks`.\n\n## Use\n\nPut your `tasks` in it.\n")
+    cwd = str(tmp_path)
+    _measure(cwd, opus=27)
+    k = Kernel(str(tmp_path / "pw-log.jsonl"), gate=LeanGate(), actor="reader")
+    h = k.claim_fact("keys", "List String", [{"at": "config.py::KEYS", "reader": pattern(find_all=r'"(\w+)"', kind="string", sort=True)},
+                                             "README.md::Format", {"at": "README.md::Use", "some": True}])["h"]
+    k.read_place(h, "README.md::Format", '["functions", "include_paths", "tasks"]', cwd=cwd, quote="The keys are `functions`, `include_paths` and `tasks`.", blind=True, model="opus")
+    k.read_place(h, "README.md::Use", '["tasks"]', cwd=cwd, quote="Put your `tasks` in it.", blind=True, model="opus")
+    def use():
+        d = next(d for d in k.recheck(cwd)["decisions"] if d["h"] == h)
+        return d["state"], next(p for p in d["places"] if p["at"] == "README.md::Use")
+    state, p = use()
+    assert state == "current" and p["stands"] and "contained in a computed place" in p["why"], p
+    (tmp_path / "README.md").write_text("## Format\n\nThe keys used are `functions`, `include_paths` and `tasks`.\n\n## Use\n\nPut your `tasks` in it.\n")
+    state, p = use()
+    assert state == "stale" and p["stands"] and p["has"]["contained in a computed place"], p          # (it was not changed)
