@@ -19,6 +19,7 @@
 | `scale/` | 事実の数と `pw check` の所要時間 | いまのコード：`python experiments/{d}/run.py` |
 | `gate/` | 読み手の値として Lean に渡る文字列で、偽の一致を作れるか、チェックを止められるか | いまのコード：`python experiments/{d}/run.py` |
 | `hard/` | 手で書いた読み違えやすい文面で、目隠しの読み手を測る | `aad0411` で `python experiments/{d}/run.py`（課金あり） |
+| `onboarding/` | 知らない公開リポジトリ 2 つで、何もない状態から `pw start` を回し、引っかかったところを直す | 記録だけ（`RESULTS.md`。課金あり） |
 
 `discovery`・`history`・`patterns`・`merge`・`scale`・`gate`・`hard` は、Python 版のカーネルを消したあと、`pw/core.py` 経由で Rust 版を呼んで動くように直した。エージェント側を Rust に移して Python のパッケージを消したあと（0.17.0）、`patterns`・`merge`・`scale`・`gate` はテストの補助（`tests/pwt/`）か実行ファイルを直接使うように直した。Python のエージェント側（`pw.maintain`・`pw.discover`）を呼ぶ `discovery`・`history`・`hard` は、それが残る最後のコミット `aad0411` で動く。`history`（言語モデルなし）・`patterns`・`merge`・`scale`・`gate` は回し直して確かめた（各 `RESULTS.md` の最後の節）。`discovery` と `hard` は読み手を呼ぶ（課金あり）ので、読み込めることだけ確かめて、回し直してはいない。
 
