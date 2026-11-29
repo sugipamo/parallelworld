@@ -35,7 +35,7 @@ import tomllib
 from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "tests"))        # pwt: the tests' way of asking the pw executable
+sys.path.insert(0, os.path.join(ROOT, "experiments"))        # pwt: the experiments' way of asking the pw executable
 
 from pwt.kernel import KernelError, compute, locate, pattern, reader      # noqa: E402
 

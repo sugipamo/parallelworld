@@ -24,7 +24,7 @@ v0.4 までにあった主張・接続・確率の区間・並列ワーカーの
 | `rust/src/calibrate.rs` | `pw calibrate`：読み手を測る（わざと書き換えた本文、おとり）。足りない分は `rust/calibration/passages.json` の文面で補う |
 | `rust/src/discover.rs` | `pw discover`：宣言に漏れている箇所と、未宣言の事実をエージェントに探させる |
 | `rust/src/propagate.rs` | `pw propagate`：人が定めた値（または仮に置いた値）を、それと違う箇所に書き戻す |
-| `tests/` | 外から実行ファイルを動かすテスト。`tests/pwt/` は 1 操作ずつ頼む `pw kernel`・`pw lean` の呼び方 |
+| `rust/tests/` | 外から実行ファイルを動かすテスト（`cargo test`）。`rust/tests/common/` は 1 操作ずつ頼む `pw kernel`・`pw lean` の呼び方。`claude` の代わりは `rust/examples/fake_claude.rs`（実行ファイルには入らない） |
 | `pw-facts.json` | このリポジトリの事実と箇所の宣言 |
 | `pw-log.jsonl` | 記録 |
 | `pw-rules.json` | このリポジトリの規則の表と、読み手の基準 |

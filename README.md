@@ -11,7 +11,7 @@
 設計は [docs/spec.md](docs/spec.md)。もとは、並列コーディングエージェントが共有する知識をベイズ推定と Lean の証明で扱うバックエンドの叩き台だった。その層は使われなかったので削除した（経緯は仕様書の §7、当時の仕様は [docs/archive/](docs/archive/)、知見は [docs/natural-language.md](docs/natural-language.md)）。
 
 - `rust/` — この仕組みの全部。実行ファイル `pw` 1 つ。記録、事実・読み・一致の判定、規則の適用、Lean による判定（`pw check`、`pw confirm`）と、エージェントを使う側（`pw maintain`、`pw calibrate`、`pw discover`、`pw propagate`、`pw start`）。読み手が答えるための道具（MCP）も `pw mcp` として同じ実行ファイルが出す
-- `tests/` — 外から実行ファイルを動かすテスト（pytest）。`tests/pwt/` はテストが実行ファイルに 1 操作ずつ頼むための補助で、仕組みの一部ではない。`tests/fake_claude.py` は `claude` の代わりに MCP の道具を呼ぶ、テスト用の読み手と書き手
+- `rust/tests/` — 外から実行ファイルを動かすテスト（`cargo test`）。`rust/tests/common/` はテストが実行ファイルに 1 操作ずつ頼むための補助で、仕組みの一部ではない。`rust/examples/fake_claude.rs` は `claude` の代わりに MCP の道具を呼ぶ、テスト用の読み手・書き手・探索役。実行ファイルには入らない
 - `pw-facts.json` — このプロジェクトの事実と、それを述べている箇所の一覧
 - `pw-log.jsonl` — 記録（読み、証明、人の確認）。追記式のテキストで、リポジトリに含める
 - `pw-rules.json` — 読みが成り立つ条件の表と、読み手に求める測定の基準
@@ -55,13 +55,13 @@ pw propagate --repo .                   # 人が定めた値と違う箇所へ�
 pw propagate --repo . --suppose 'Lean version=4.15.0'   # 仮にこの値にしたら、どこを書き換えることになるか
 pw propagate --repo . --agent           # 一覧や散文は、エージェントに新しい本文を出させて読み戻す（課金あり）
 pw help COMMAND                         # 各コマンドの説明
-python -m pytest tests                  # テスト（pytest だけが要る。CI は requirements-test.txt の版とハッシュで固定している）
+cargo test --release --manifest-path rust/Cargo.toml    # テスト。外から実行ファイルを動かす（Rust のほかは要らない。Lean の要るものは、Lean がなければ何もせずに終わる）
 ```
 
 動かすのは Linux だけ（公開版は x86_64。ほかの Linux ではソースからビルドする）。macOS と Windows には対応しない。
 
 宣言に定義（`defined`）があるとき、または `--lean always` で全部の比較を Lean に通すときは、`lean/lean-toolchain` と同じ版の Lean 4 が必要（このリポジトリ自身は定義を 1 つ宣言しているので要る）。定義がなければ Lean は要らない。`pw check --needs-lean` が yes か no で答える。`lake` が PATH にないときは `PW_LAKE` でパスを渡す。
-Lean が要るのに無い、または版が違うときは、`pw check` は何も確かめずに、理由を 1 行で言って終了コード 2 で止まる（`tests/test_lean_real.py` はスキップされる）。終了コードは、確かめて通らなければ 1、確かめられなければ 2（Lean が使えない、`pw-facts.json` が無い・書き方が違う）。
+Lean が要るのに無い、または版が違うときは、`pw check` は何も確かめずに、理由を 1 行で言って終了コード 2 で止まる（`rust/tests/test_lean_real.rs` のテストは、何もせずに終わる）。終了コードは、確かめて通らなければ 1、確かめられなければ 2（Lean が使えない、`pw-facts.json` が無い・書き方が違う）。
 その版の Lean が手元になければ `ci/lean.sh` が取ってくる（`export PATH="$(ci/lean.sh):$PATH"`。Linux x86_64 のみ。`curl` と `zstd` が要る）。
 
 Lean は `lean/` の中では動かさない。`lean/` の中身を `~/.cache/parallelworld/`（`PW_LEAN_WORK` で変えられる）に写し、そこでビルドと判定をする。仕組みを置いた場所は読むだけなので、読み取り専用でも、ほかのジョブと共有していてもよい。

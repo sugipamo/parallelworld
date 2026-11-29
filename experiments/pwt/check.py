@@ -1,4 +1,4 @@
-"""`pw check` run on a repository, for tests: what it prints is printed, and it says whether anything needs attention."""
+"""`pw check` run on a repository, for the experiments: what it prints is printed, and it says whether anything needs attention."""
 import subprocess
 
 from .core import LEAN_DIR, pw_binary
