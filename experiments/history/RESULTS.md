@@ -2,9 +2,9 @@
 
 仕様書 §6 の「長く使った結果はまだない」を、2 つのリポジトリの履歴を 1 コミットずつ再生して確かめた。
 
-- `python experiments/history/run.py own`：このリポジトリ自身の履歴。各コミットを、そのコミット自身の `pw.check`・宣言・記録で確かめる（CI が言ったこと、言ったはずのこと）。
-- `python experiments/history/run.py late --repo <miclow> --rev 79e0afa --read claude-opus-5-5`：miclow の履歴。いまの宣言を、宣言がなかった頃の全コミットに当てる（最初から宣言していたら何が出たか）。散文の箇所は、内容が未読のものが出るたびに目隠しの読み手に読ませた。
-- 集計は `python experiments/history/summary.py`。生の結果は `results/`。
+- `cargo run --release --example history -- own`（`rust/` で。以下同じ）：このリポジトリ自身の履歴。各コミットを、そのコミット自身の `pw.check`・宣言・記録で確かめる（CI が言ったこと、言ったはずのこと）。
+- `cargo run --release --example history -- late --repo <miclow> --rev 79e0afa --read claude-opus-5-5`：miclow の履歴。いまの宣言を、宣言がなかった頃の全コミットに当てる（最初から宣言していたら何が出たか）。散文の箇所は、内容が未読のものが出るたびに目隠しの読み手に読ませた。
+- 集計は `cargo run --release --example history_summary`。生の結果は `results/`。
 
 ## このリポジトリ自身（宣言と検査を持つ 45 コミット）
 
@@ -43,9 +43,9 @@
 読み手の値を書き下した値に限ってから（`experiments/gate/RESULTS.md`）、比べるものはどれも数・文字列・その一覧になった。同じか違うかは見たとおりで、Lean に証明させる意味が薄い。Lean を通さずに比べるやり方に替える前に、同じ履歴を両方のやり方で再生して、判定を突き合わせた。
 
 ```
-python experiments/history/run.py late --repo <miclow> --rev HEAD --lean needed --out a.json
-python experiments/history/run.py late --repo <miclow> --rev HEAD --lean always --out b.json
-python experiments/history/compare.py a.json b.json
+cargo run --release --example history -- late --repo <miclow> --rev HEAD --lean needed --out a.json     # rust/ で
+cargo run --release --example history -- late --repo <miclow> --rev HEAD --lean always --out b.json
+cargo run --release --example history_compare -- a.json b.json
 ```
 
 | 履歴 | コミット | 事実ごとの判定 | 違い | 所要時間（そのまま比べる / 全部 Lean） |
@@ -129,3 +129,28 @@ python experiments/history/rust.py --repo . --rev HEAD --own
 | 保存してある `results/own-values.json`（Python 版のチェッカー、`084d491` のとき） | 118 | 2 |
 
 - 違う 2 件は、どちらも「Lean version」が `re-established` ではなく `current` になったもの（`43a11ff` と `0706279`）。値も、箇所の読みも、成り立つかどうかも同じで、違うのは「その一致の命題が記録にとって新しいか」の表示だけ。公開版の 0.16.0 で既にこうなっており、今回の変更によるものではない。
+
+## その後：Rust のプログラムにした
+
+`run.py`・`summary.py`・`compare.py` を Rust のプログラム（`rust/examples/history.rs`・`history_summary.rs`・`history_compare.rs`）に書き直し、Python 版を消した。引数と出力は同じ。`--repo` の既定はこのリポジトリ。
+
+```
+cargo run --release --example history -- carried --rev e11f8fe0a1..0706279981 --out values.json     # rust/ で
+cargo run --release --example history_compare -- values.json ../experiments/history/results/own-values.json
+```
+
+消す前に、言語モデルを呼ばない使い方で両方を回して突き合わせた。
+
+| 使い方 | コミット | 表示 | `--out` |
+|--------|---------|------|---------|
+| `carried --rev e11f8fe0a1..0706279981` | 14 | 同じ | 1 バイトも違わない |
+| `own --rev 9ec00d6568~3..7de93c824e` | 4 | 同じ | 同じ |
+| `late --repo <miclow> --rev HEAD`（`--read` なし） | 103 | 同じ | 同じ |
+| `history_summary`（`results/` の集計） | — | 同じ | — |
+| `history_compare`（`carried` の結果と `results/own-values.json`） | 14 | 同じ | — |
+
+- `carried` の結果と `results/own-values.json` の違いは、上の節と同じ 2 件（`43a11ff` と `0706279` の「Lean version」が `re-established` でなく `current`）。118 件の判定のうち、違うのはこの 2 件の状態の表示だけ。`history_compare` は、この 2 つを同じと数えるので 0 件と言う。
+- `own` は、いまも各コミット自身の Python のチェッカーを `python3 -m pw.check` で動かす（`PYTHON` で替えられる）。Python が要るのはそのコミットのコードで、このリポジトリには Python のファイルは残っていない。
+- 上の節の `rust.py` は 0.16.0 で消した。中身は `git show ff5bf5f~1:experiments/history/rust.py` で見られる。
+- `--read` は読み手を呼ぶ（課金あり）ので回していない。Python 版の `--read` は、読んだ箇所の数を表示するところで止まっていたはず（数に `len` を当てていた）。Rust 版は数をそのまま出し、`history_summary` は数でも一覧（`results/miclow.json` の形）でも数える。
+- `history_summary` は、コミットごとの理由を Python の集合の順ではなく、名前の順に数える。Python 版の出力は、集合の順が回すたびに変わりうるので、数は同じでも並びが違うことがあった。今回は並びも同じだった。

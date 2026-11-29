@@ -3,7 +3,7 @@
 読み手の答えは、Lean のファイルに差し込まれる文字列になる。読み手はこちらのエージェントだが、読ませる文面はそうではない。文面が読み手をそそのかして、値でないものを答えさせるかもしれない。仕様書 §6 は、差し込む前のふるいが拒否リスト方式で、弱点だと書いている。実際に何が通るかを試した。
 
 ```
-python experiments/gate/run.py --out experiments/gate/results/after.json
+cargo run --release --example gate -- --out ../experiments/gate/results/after.json     # rust/ で
 ```
 
 文面が 15 と述べている箇所について、目隠しの読み手が答えるのと同じ経路（`Kernel.read_place`）で 39 通りの値を述べる。同じ事実のもう一方の箇所は、パターンで 14 と読まれる。本当は食い違っている。害になるのは、事実が「一致していて、読みも成り立つ」と判定されること、またはチェックが止まること。
@@ -40,3 +40,13 @@ python experiments/gate/run.py --out experiments/gate/results/after.json
 ## その後：Rust 版で（0.16.0）
 
 読み手の値を受け取る処理を Rust 版に移したあと、同じ 39 通りの値を回し直した。受け取るか断るか、事実がどう判定されるか、読みが成り立つか、害があるかの 4 つが、39 通りとも以前の結果（`results/after.json`）と同じだった（`python experiments/gate/run.py`）。
+
+## その後：Rust のプログラムにした
+
+`run.py` を Rust のプログラム（`rust/examples/gate.rs`）に書き直し、Python 版を消した。引数（`--timeout`、`--out`）と出力は同じ。
+
+```
+cargo run --release --example gate     # rust/ で
+```
+
+消す前に両方を回して突き合わせた。39 通りとも、表示も `--out` も 1 バイトも違わなかった（35 通りは値を述べたところで断られ、4 通りは受け取られて、どれも害なし）。
