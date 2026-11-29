@@ -483,6 +483,11 @@ fn test_start_takes_each_step_not_done_yet_and_goes_on_from_where_it_stopped() {
     let r = start(&[]);
     assert!(r.stdout.contains("Every place is read as it is now") && r.code == 0 && sessions(&log).is_empty());
     assert!(r.stdout.contains("Done. Nothing changed: there is nothing to commit.") && !r.stdout.contains("Commit"));       // (#23)
+
+    // a second reader, asked for: measured too, before anything is read by it
+    let r = start(&["--second-model", "sonnet"]);
+    assert!(r.stdout.contains("Reader measured already: opus") && r.stdout.contains("sonnet is not measured here as a reader: the second reader"), "{}", r.stdout);
+    assert!(r.stdout.contains("pw calibrate --repo") && r.stdout.contains("--model sonnet") && r.stdout.contains("Stopped before it") && sessions(&log).is_empty());
 }
 
 #[test]

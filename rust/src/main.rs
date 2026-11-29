@@ -746,13 +746,14 @@ Nothing is written without --apply. --suppose tries a value nobody laid down.
 
 const START_USAGE: &str = "pw start: the way in, one step at a time
 
-  pw start [--repo DIR] [--yes] [--model M] [--budget DOLLARS]
+  pw start [--repo DIR] [--yes] [--model M] [--second-model M] [--budget DOLLARS]
 
 Does what is not done yet, and says what each step costs before it is taken: pw init; facts
 proposed by an agent (pw discover --new), if none are declared; pw calibrate, if the reader is not
 measured here; pw maintain; and pw check. Where a fact then waits on a person (a reading no rule
 lets stand), each such reading is shown with its passage to be confirmed or rejected (pw confirm
---ask), if there is a terminal to answer at. Run it again to go on from where it stopped. Without
+--ask), if there is a terminal to answer at. With --second-model, that model is measured too and
+reads what rests on one reader, so that such a reading can stand without a person. Run it again to go on from where it stopped. Without
 --yes, it stops before each step that calls an agent and says how to go on.
 ";
 

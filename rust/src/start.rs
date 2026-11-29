@@ -68,8 +68,9 @@ fn declared(repo: &Path) -> R<Vec<Value>> {
 }
 
 pub fn command(args: &[String]) -> R<i32> {
-    let usage = "pw start [--repo DIR] [--yes] [--model M] [--budget DOLLARS]";
+    let usage = "pw start [--repo DIR] [--yes] [--model M] [--second-model M] [--budget DOLLARS]";
     let (mut repo, mut yes, mut model, mut budget) = (PathBuf::from("."), false, agent::MODEL.to_string(), None::<String>);
+    let mut second: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].clone();
@@ -78,6 +79,7 @@ pub fn command(args: &[String]) -> R<i32> {
             "--repo" => repo = PathBuf::from(value("a directory")?),
             "--yes" | "-y" => yes = true,
             "--model" => model = value("a model")?,
+            "--second-model" => second = Some(value("a model")?).filter(|m| !m.is_empty()),
             "--budget" => {
                 let b = value("an amount in dollars")?;
                 b.parse::<f64>().map_err(|_| "--budget is an amount in dollars".to_string())?;
@@ -129,34 +131,41 @@ pub fn command(args: &[String]) -> R<i32> {
         println!("2. Facts declared already: {} in pw-facts.json", declared(&repo)?.len());
     }
 
-    // 3. the reader measured here
-    if !kernel::counts_here(&repo, &model) {
+    // 3. the readers measured here: the model, and a second one where asked for
+    let readers: Vec<String> = std::iter::once(model.clone()).chain(second.clone().filter(|s| *s != model)).collect();
+    for (k, m) in readers.iter().enumerate() {
+        if kernel::counts_here(&repo, m) {
+            println!("3. Reader measured already: {} (pw-calibration.json)", m);
+            continue;
+        }
         agent::ready()?;
-        let (a, b) = with("calibrate", &[], 2.0);
-        let step = Step { what: &format!("{} is not measured here as a reader: measure it on planted changes with known answers", model),
+        let (mut a, b) = with("calibrate", &[], 2.0);
+        a[4] = m.clone();                                   // (--model M)
+        let why = if k == 0 { "measure it on planted changes with known answers" } else { "the second reader: measure it too, so that what one reader alone read can stand without a person" };
+        let step = Step { what: &format!("{} is not measured here as a reader: {}", m, why),
                           args: a, cost: format!("Agent sessions: about 10 to 20, in parallel, each spending at most ${} (--budget). A typical run spends a few dollars; it says what it spent.", cents(b)) };
         if !agreed(&step, yes) {
             return Ok(1);
         }
         run(&step.args)?;
-        if !kernel::counts_here(&repo, &model) {
-            println!("\n{} did not meet the bar of pw-rules.json here, so its readings would not count: see what pw calibrate printed above. Nothing further is taken.", model);
+        if !kernel::counts_here(&repo, m) {
+            println!("\n{} did not meet the bar of pw-rules.json here, so its readings would not count: see what pw calibrate printed above. Nothing further is taken.", m);
             return Ok(1);
         }
-    } else {
-        println!("3. Reader measured already: {} (pw-calibration.json)", model);
     }
 
     // 4. read what is not read, as it is now (maintain says itself when there is nothing to read)
-    // (one reader, the one measured here: a second one's readings would count only once it is measured too)
-    let (a, b) = with("maintain", &["--second-model", ""], 3.0);
+    // (the readers measured here: a reader not measured would read what does not count)
+    let second_arg = second.clone().unwrap_or_default();
+    let (a, b) = with("maintain", &["--second-model", &second_arg], 3.0);
     let unread = Command::new(agent::me()).args(["check", "--repo", &r, "--json"]).output().ok()
         .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
         .map_or(true, |rep| rep["decisions"].as_array().map_or(false, |ds| ds.iter().any(|d| {
             d["unread"].as_array().map_or(false, |u| !u.is_empty())
                 // (a reading by a measured reader that still does not stand waits on a person, not on reading again)
                 || d["places"].as_array().map_or(false, |ps| ps.iter().any(|p| !p["stands"].as_bool().unwrap_or(true)
-                    && !(p["by"] == "stated" && p["has"].get("blind").and_then(Value::as_bool).unwrap_or(false))))
+                    && !(p["by"] == "stated" && p["has"].get("blind").and_then(Value::as_bool).unwrap_or(false)
+                         && (second.is_none() || p["has"].get("read the same by a second model").and_then(Value::as_bool).unwrap_or(false)))))
         })));
     if unread {
         agent::ready()?;
