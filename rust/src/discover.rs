@@ -133,6 +133,13 @@ What to report for a place
   Never spell the value itself in the pattern. Write what stands around it, and let the group
   take any value of its kind: "topic == "([a-z.]+)"", not "topic == "(system\.return)"". A pattern
   that fits only the present value cannot tell that the value has changed.
+  Tie a pattern to what names the value, not to where it stands: the key, option, field or label
+  that says what it is ("--min-runs", "min_runs:", "pub const TIME_UNITS"), not its position (the
+  last entry before some line, whatever lies between two other things, the first match in the
+  file) and not its shape alone (lowercase words with an underscore). A pattern that reads by
+  position or shape still reads today, and misreads without a word when a line is added there.
+  Where the thing is a list, read it from the list that defines it (an array, an enum, a table)
+  rather than from prose about it, and give the list's own place where there is one.
 
 Each report is checked against the file, and you are told what is wrong: fix it and report again.
 Ignore pw-facts.json, pw-log.jsonl, pw-calibration.json and anything under .git.
