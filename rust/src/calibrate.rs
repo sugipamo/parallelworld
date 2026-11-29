@@ -72,7 +72,12 @@ fn whole(text: &str, tok: &str) -> Vec<(usize, usize)> {
         // (a roff font escape, \fB in \fBmin\fR, is markup: the word starts after it)
         let roff = text[..*i].len() >= 3 && { let b = text[..*i].as_bytes(); b[b.len() - 3] == b'\\' && b[b.len() - 2] == b'f' && b[b.len() - 1].is_ascii_uppercase() };
         let before = !roff && text[..*i].chars().next_back().map_or(false, edge);
-        let after = text[i + tok.len()..].chars().next().map_or(false, edge);
+        // (a full stop ends a sentence unless more of a number or a name follows it: "to 3." but "3.10")
+        let rest = &text[i + tok.len()..];
+        let after = match rest.chars().next() {
+            Some('.') => rest[1..].chars().next().map_or(false, |c| c.is_ascii_alphanumeric() || c == '_'),
+            other => other.map_or(false, edge),
+        };
         !before && !after
     }).map(|(i, _)| (i, i + tok.len())).collect()
 }
@@ -153,6 +158,11 @@ fn mutants(text: &str, value: &Value, rng: &mut Rng, n: usize) -> Vec<(String, S
     }
     let tv = token(value);
     if !has(text, &tv) {
+        return out;
+    }
+    // a value written on more than one line may stand for other things there too (3 in "from 0 to 3"
+    // and in a table row of level 3): replacing every one would make a passage that says neither
+    if text.lines().filter(|l| has(l, &tv)).count() > 1 && !value.is_string() {
         return out;
     }
     let mut seen = vec![];
@@ -672,6 +682,9 @@ mod tests {
             for e in planted.as_array().unwrap() { assert!(has(&changed, e.as_str().unwrap()), "{} {}", changed, e); }
             for e in ["h", "min", "ms", "ns"] { assert!(!has(&changed, e) || planted.as_array().unwrap().contains(&json!(e)), "{} still has {}", changed, e); }
         }
+        // a number on two lines (a level in a table, and the highest level) is not replaced in both
+        let table = "| `2` | 256 colors |\n| `3` | Truecolor |\n\nAn integer from 0 to 3.\n";
+        assert!(mutants(table, &json!(3), &mut Rng::new(0), 3).is_empty() && !mutants("An integer from 0 to 3.\n", &json!(3), &mut Rng::new(0), 1).is_empty());
         assert!(same(&json!(["b", "a"]), &json!(["a", "b"])) && !same(&json!(["a"]), &json!(["a", "b"])) && same(&json!(14), &json!(14)) && !same(&json!("14"), &json!(14)));
     }
 
