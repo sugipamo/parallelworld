@@ -678,7 +678,7 @@ version, a limit, a list of names) and the places that state it:
   type      String, Nat, Int, List String or List Nat (a Lean type)
   gloss     the question a blind reader of each place is asked: say what the value is, how it is
             written (units, prefixes) and what it covers; changing it asks the readers again
-  places    each a path ("CHANGES.md"), or a part of a file: path::Heading (Markdown), path::NAME or
+  places    each a path ("CHANGES.md"), or a part of a file: path::Heading (Markdown, reStructuredText), path::NAME or
             path::Class.method (Python), path::key.sub (JSON). A place without "read" is read by an
             agent (pw maintain) or a person; one with "read" is computed
   "some": true          the place lists only some entries of a list (each has to be in the whole)

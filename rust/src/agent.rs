@@ -25,7 +25,7 @@ pub fn cents(x: f64) -> String {
     if r.fract() == 0.0 { format!("{:.1}", r) } else { format!("{:.2}", r).trim_end_matches('0').to_string() }
 }
 
-fn thousands(n: usize) -> String {
+pub fn thousands(n: usize) -> String {
     let d = n.to_string();
     let mut out = String::new();
     for (i, c) in d.chars().enumerate() {

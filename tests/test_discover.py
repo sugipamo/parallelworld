@@ -83,7 +83,7 @@ def test_a_proposed_place_is_checked_against_the_file(pw, tmp_path):
     p = screen(repo, "List String", "app.py::NAMES", ["a", "b"], 'NAMES = ["b", "a"]', find_all=r'"(\w)"')
     assert p["read"] == {"find_all": r'"(\w)"', "as": "string", "sort": True}
     (tmp_path / "notes.txt").write_text("14\n")
-    assert "only Markdown, JSON and Python" in refused(repo, "Nat", "notes.txt::x", 14, "14")
+    assert "only Markdown, reStructuredText, JSON and Python" in refused(repo, "Nat", "notes.txt::x", 14, "14")
     # or by its structure, which has to give the value too
     p = screen(repo, "List String", "app.py::NAMES", ["b", "a"], 'NAMES = ["b", "a"]', structure={"python": "strings"})
     assert p["read"] == {"python": "strings", "sort": True}
@@ -196,6 +196,23 @@ def test_what_the_searching_agent_can_report(pw, tmp_path):
     assert lines[4] == {"gone": {"fact": "limit", "old": "guide.md::Limits", "why": "the section was cut"}}
     assert lines[5]["new"] == {"name": "mode", "type": "String", "gloss": "the mode"} and [p["at"] for p in lines[5]["places"]] == ["app.py::run", "other.md"]
     assert lines[6]["fact"] == "mode" and len(lines) == 7
+
+
+def test_a_long_file_is_named_by_its_part(pw, tmp_path):
+    """A long Markdown or reStructuredText file is not proposed whole (every reader would be shown
+    all of it): the agent is told to name the section, and an .rst section can be named."""
+    filler = "".join(f"Section {i}\n----------\n\n" + "Some words about it. " * 40 + "\n\n" for i in range(30))
+    (tmp_path / "how-to.rst").write_text("How to\n======\n\n" + filler + "Polling\n-------\n\nThe lock polls every 0.05 seconds.\n\n")
+    told = tmp_path / "told.json"
+    told.write_text(json.dumps([{"name": "poll", "type": "String", "places": ["a.md"]}]))
+    (tmp_path / "a.md").write_text("Polls every 0.05 seconds.\n")
+    _, said = find_session({"PW_WORKDIR": str(tmp_path), "PW_OUT": str(tmp_path / "out.jsonl"), "PW_DISCOVER_FACTS": str(told)}, [
+        ("add_place", {"fact": "poll", "at": "how-to.rst", "value": "0.05", "quote": "The lock polls every 0.05 seconds."}),
+        ("add_place", {"fact": "poll", "at": "how-to.rst::Nope", "value": "0.05", "quote": "The lock polls every 0.05 seconds."}),
+        ("add_place", {"fact": "poll", "at": "how-to.rst::Polling", "value": '"0.05"', "quote": "The lock polls every 0.05 seconds."})])
+    assert "too long to be shown whole" in said[0]["error"] and "how-to.rst::PART" in said[0]["error"]
+    assert "has no heading 'Nope'; its headings are ['How to', 'Section 0'" in said[1]["error"]
+    assert said[2] == {"kept": "how-to.rst::Polling"}
 
 
 # ---- whole runs, with a stand-in for claude --------------------------------------------------------

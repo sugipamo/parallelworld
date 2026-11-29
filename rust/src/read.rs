@@ -11,6 +11,45 @@ pub fn rx(pattern: &str) -> R<regex::Regex> {
 
 // ---- places ---------------------------------------------------------------------------------
 
+/// The section headings of a reStructuredText text: (first line of the heading, its title, its
+/// level). A title is underlined (and maybe overlined) with one punctuation character repeated at
+/// least as long as the title; levels follow the order in which the styles first appear.
+pub fn rst_headings(text: &str) -> Vec<(usize, String, usize)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let adorn = |l: &str| -> Option<char> {
+        let l = l.trim_end();
+        let c = l.chars().next()?;
+        ("=-`:'\"~^_*+#<>.".contains(c) && l.chars().all(|x| x == c) && l.chars().count() >= 2).then_some(c)
+    };
+    let (mut styles, mut out): (Vec<(char, bool)>, Vec<(usize, String, usize)>) = (vec![], vec![]);
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        let (title, under) = (lines[i].trim_end(), lines[i + 1]);
+        let fits = |_: char| under.trim_end().chars().count() >= title.chars().count();
+        match adorn(under) {
+            Some(c) if !title.is_empty() && !title.starts_with(char::is_whitespace) && adorn(title).is_none() && fits(c) => {
+                let over = i > 0 && adorn(lines[i - 1]) == Some(c);
+                let style = (c, over);
+                let level = styles.iter().position(|s| *s == style).unwrap_or_else(|| { styles.push(style); styles.len() - 1 });
+                out.push((if over { i - 1 } else { i }, title.trim().to_string(), level));
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// The section of a reStructuredText text with this title, down to the next heading of its level or above.
+pub fn rst_section(text: &str, title: &str) -> Option<String> {
+    let heads = rst_headings(text);
+    let k = heads.iter().position(|(_, t, _)| t == title.trim())?;
+    let (start, _, level) = heads[k];
+    let end = heads[k + 1..].iter().find(|(_, _, l)| *l <= level).map(|(i, _, _)| *i);
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    Some(lines[start..end.unwrap_or(lines.len())].concat())
+}
+
 pub fn md_section(text: &str, title: &str) -> Option<String> {
     let heading = regex::Regex::new(r"^(#+)\s+(.*?)\s*#*\s*$").unwrap();
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
@@ -89,6 +128,8 @@ pub fn py_part(text: &str, name: &str) -> Option<String> {
 fn part_of(path: &str, part: &str, text: &str) -> Option<String> {
     if path.ends_with(".md") || path.ends_with(".markdown") {
         md_section(text, part)
+    } else if path.ends_with(".rst") {
+        rst_section(text, part)
     } else if path.ends_with(".json") {
         json_part(text, part)
     } else if path.ends_with(".py") {
@@ -123,7 +164,7 @@ pub fn unreadable(subject: &str, cwd: &Path) -> Option<String> {
     if !full.is_file() {
         return Some(format!("{} is no longer there", path));
     }
-    if part.is_empty() || !(path.ends_with(".md") || path.ends_with(".markdown") || path.ends_with(".json") || path.ends_with(".py")) {
+    if part.is_empty() || !(path.ends_with(".md") || path.ends_with(".markdown") || path.ends_with(".rst") || path.ends_with(".json") || path.ends_with(".py")) {
         return None;
     }
     let found = std::fs::read(full).ok().and_then(|raw| String::from_utf8(raw).ok()).and_then(|text| part_of(path, part, &text));
@@ -659,5 +700,21 @@ pub fn compute(rd: &Value, text: &str) -> R<String> {
         Some("table") => crate::structured::read_table(rd, text).and_then(|l| lit_term(rd, l)),
         Some("rust") => crate::structured::read_rust(rd, text).and_then(|l| lit_term(rd, l)),
         other => Err(format!("no way to read a place by {}; the record may come from another version", other.map(pyrepr).unwrap_or_else(|| "None".into()))),
+    }
+}
+
+#[cfg(test)]
+mod rst {
+    use super::*;
+
+    #[test]
+    fn a_section_runs_to_the_next_heading_of_its_level_or_above() {
+        let doc = "=====\nTitle\n=====\n\nIntro.\n\nUsage\n=====\n\nUse it.\n\nOptions\n-------\n\n``poll_interval`` defaults to 0.05.\n\nTuning\n------\n\nFaster.\n\nFAQ\n===\n\nNone yet.\n";
+        let heads: Vec<(String, usize)> = rst_headings(doc).into_iter().map(|(_, t, l)| (t, l)).collect();
+        assert_eq!(heads, vec![("Title".into(), 0), ("Usage".into(), 1), ("Options".into(), 2), ("Tuning".into(), 2), ("FAQ".into(), 1)]);
+        assert_eq!(rst_section(doc, "Options").unwrap(), "Options\n-------\n\n``poll_interval`` defaults to 0.05.\n\n");
+        assert_eq!(rst_section(doc, "Usage").unwrap(), "Usage\n=====\n\nUse it.\n\nOptions\n-------\n\n``poll_interval`` defaults to 0.05.\n\nTuning\n------\n\nFaster.\n\n");
+        assert!(rst_section(doc, "FAQ").unwrap().ends_with("None yet.\n") && rst_section(doc, "Nope").is_none());
+        assert!(rst_headings("a\n--\n").is_empty() == false && rst_headings("long title\n--\n").is_empty());   // (an underline shorter than the title is not one)
     }
 }

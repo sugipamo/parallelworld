@@ -45,7 +45,7 @@ use crate::agent::{self, list, s};
 use crate::calibrate::Rng;
 use crate::kernel::{self, Judge};
 use crate::lean::Gate;
-use crate::read::{anchored, compute, json_part, locate, md_section, py_part, reader, rx};
+use crate::read::{anchored, compute, json_part, locate, md_section, py_part, reader, rst_headings, rst_section, rx};
 use crate::util::*;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -53,6 +53,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 const FACTS: &str = "pw-facts.json";
+/// The longest file with parts that may be a place whole, in characters (a reader is shown it whole).
+const LONG_WHOLE: usize = 20_000;
 const LOG: &str = "pw-log.jsonl";
 const CALIBRATION: &str = "pw-calibration.json";
 const OWN: [&str; 3] = [FACTS, LOG, CALIBRATION];      // the list of places, the record and the measurements are not places themselves
@@ -80,9 +82,10 @@ What a place is
 How to name a place
   "path" for a whole file, or "path::part" for the smallest part that holds the statement:
     Markdown   the text of a heading, exactly as written, without the #'s    docs/guide.md::3. Limits
+    reStructuredText  the text of a section title, without its underline     docs/how-to.rst::Polling
     Python     the dotted name of a function, class, method or assignment    app/server.py::Server.__init__
     JSON       a dotted key                                                  package.json::engines.node
-  Any other kind of file is named whole.
+  Any other kind of file is named whole. A long file of these kinds is named by its part.
 
 What to report for a place
   value   what the place says, as JSON: "fast", 14, ["a", "b"]
@@ -256,9 +259,23 @@ fn part(at: &str, repo: &Path) -> R<String> {
     let raw = std::fs::read(&full).map_err(|_| format!("there is no file {}", path))?;
     let text = String::from_utf8(raw).map_err(|_| format!("{} is not text", path))?;
     if part.is_empty() {
+        // a long file that has parts is named by the part that states it: a reader is shown what is named
+        let chars = text.chars().count();
+        let parts = [".md", ".markdown", ".rst", ".py", ".json"].iter().any(|e| path.ends_with(e));
+        if chars > LONG_WHOLE && parts {
+            return Err(format!("{} is {} characters, too long to be shown whole to every reader of this place: name the part that states it, {}::PART \
+                                (a heading in Markdown or reStructuredText, a name in Python, a key path in JSON)", path, agent::thousands(chars), path));
+        }
         return Ok(text);
     }
-    let found = if path.ends_with(".md") || path.ends_with(".markdown") {
+    let found = if path.ends_with(".rst") {
+        let found = rst_section(&text, part);
+        if found.is_none() {
+            let heads: Vec<String> = rst_headings(&text).into_iter().take(60).map(|h| h.1).collect();
+            return Err(format!("{} has no heading {}; its headings are {}", path, pyrepr(part), pylist(&heads)));
+        }
+        found
+    } else if path.ends_with(".md") || path.ends_with(".markdown") {
         let found = md_section(&text, part);
         if found.is_none() {
             let heads: Vec<String> = rx(r"^#+\s+(.*?)\s*#*\s*$")?.captures_iter(&text).take(60).map(|c| c[1].to_string()).collect();
@@ -270,7 +287,7 @@ fn part(at: &str, repo: &Path) -> R<String> {
     } else if path.ends_with(".py") {
         py_part(&text, part)
     } else {
-        return Err(format!("only Markdown, JSON and Python files have parts; name {} whole", path));
+        return Err(format!("only Markdown, reStructuredText, JSON and Python files have parts; name {} whole", path));
     };
     found.ok_or_else(|| format!("{} has no part {}", path, pyrepr(part)))
 }

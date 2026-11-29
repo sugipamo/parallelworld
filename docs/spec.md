@@ -45,7 +45,7 @@ v0.4 までにあった主張・接続・確率の区間・並列ワーカーの
 
 - 型は Lean の型で書く。使ってきたのは `String`、`Nat`、`Int`、`List String`、`List Nat`。
 - 説明文（`gloss`）は、その箇所だけを見せられた読み手に渡す問いになる。表記（単位、接頭辞の有無、並び順）と範囲まで決めて書く。
-- 箇所は `path` か `path::箇所`。読み方（`read`）を付けた箇所は Kernel が読む。付けない箇所はエージェントか人が読む（`read_place`）。
+- 箇所は `path` か `path::箇所`（Markdown と reStructuredText は見出し、Python は名前、JSON はキーの道筋）。読み方（`read`）を付けた箇所は Kernel が読む。付けない箇所はエージェントか人が読む（`read_place`）。
 - 読み方は宣言で書く。式は書けない。
 
   | キー | 意味 |

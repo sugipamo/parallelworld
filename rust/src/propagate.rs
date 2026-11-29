@@ -16,7 +16,7 @@
 use crate::agent::{self, list, s, Item};
 use crate::kernel::{self, Judge};
 use crate::lean::Gate;
-use crate::read::{compute, json_part, md_section, py_part};
+use crate::read::{compute, json_part, md_section, py_part, rst_section};
 use crate::text;
 use crate::util::*;
 use serde_json::{json, Map, Value};
@@ -57,6 +57,9 @@ fn part_of(text: &str, at: &str) -> Option<String> {
     if path.ends_with(".md") || path.ends_with(".markdown") {
         return md_section(text, part);
     }
+    if path.ends_with(".rst") {
+        return rst_section(text, part);
+    }
     if path.ends_with(".py") {
         return py_part(text, part);
     }
@@ -71,6 +74,7 @@ fn read_text(text: &str, at: &str) -> String {
     let (path, part) = at.split_once("::").unwrap_or((at, ""));
     let found = if part.is_empty() { None }
         else if path.ends_with(".md") || path.ends_with(".markdown") { md_section(text, part) }
+        else if path.ends_with(".rst") { rst_section(text, part) }
         else if path.ends_with(".json") { json_part(text, part) }
         else if path.ends_with(".py") { py_part(text, part) }
         else { None };
