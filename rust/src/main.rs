@@ -607,14 +607,37 @@ fn init(args: &[String]) -> R<i32> {
     for line in &said {
         println!("{}", line);
     }
-    println!("\nThe CI job uses {}@{}{}.", action, &pin[..12],
-             if named { " (the commit that names this executable's release: the job takes the published executable)" }
-             else if built_from { " (the commit this executable was built from)" } else { "" });
-    if built_from {
-        println!("A later commit whose rust/release.txt names this version lets the job take the published executable instead of building it (about a minute and a half).");
+    // the job as it is: the one written now, or the one kept, whose pin this run did not change (#28)
+    let workflow = std::fs::read_to_string(cwd.join(".github/workflows/facts.yml")).unwrap_or_default();
+    let kept_pin = regex::Regex::new(&format!(r"uses:\s*{}@([0-9a-f]{{7,40}})", regex::escape(&action))).unwrap()
+        .captures(&workflow).map(|c| c[1].to_string());
+    let wrote_workflow = said.iter().any(|l| l.starts_with("wrote") && l.contains("facts.yml"));
+    match kept_pin {
+        Some(p) if !wrote_workflow && !pin.starts_with(&p) && !p.starts_with(&pin) => {
+            println!("\nThe CI job uses {}@{}, kept as it is. {} {}: to move up, change the commit on its uses: line.",
+                     action, &p[..p.len().min(12)],
+                     if named { "This executable's release is named by" } else if built_from { "This executable was built from" } else { "This tool's checkout is at" }, &pin[..12]);
+        }
+        Some(_) if !wrote_workflow => println!("\nThe CI job uses {}@{}, kept as it is.", action, &pin[..12]),
+        None if !wrote_workflow => {}
+        _ => {
+            println!("\nThe CI job uses {}@{}{}.", action, &pin[..12],
+                     if named { " (the commit that names this executable's release: the job takes the published executable)" }
+                     else if built_from { " (the commit this executable was built from)" } else { "" });
+            if built_from {
+                println!("A later commit whose rust/release.txt names this version lets the job take the published executable instead of building it (about a minute and a half).");
+            }
+        }
     }
     if std::env::var_os("PW_START").is_some() {
         return Ok(0);                       // (pw start takes the next steps itself)
+    }
+    // a repository that has facts already is past the first steps: what is left to say is how it stands
+    let declared = std::fs::read_to_string(cwd.join("pw-facts.json")).ok().and_then(|x| serde_json::from_str::<Value>(&x).ok())
+        .and_then(|v| v.as_array().map(|a| a.len())).unwrap_or(0);
+    if declared > 0 {
+        println!("{} fact(s) are declared here already: pw check --repo {} says how they stand.", declared, repo);
+        return Ok(0);
     }
     println!("Next:");
     println!("  1. declare what this repository states in more than one place, in pw-facts.json (pw help facts),");

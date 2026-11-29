@@ -306,7 +306,7 @@ fn test_a_first_step_writes_what_is_missing_and_keeps_the_rest() {
     assert!(flow.contains(&format!("uses: sugipamo/parallelworld@{}", pin)) && flow.contains("permissions:\n  contents: read"));
     t.write("pw-facts.json", &dumps(&json!([limit()])));
     let r = init(&["--pin", pin]);                                        // again: nothing is changed
-    assert!(r.stdout.matches("kept").count() == 3 && serde_json::from_str::<Value>(&t.read("pw-facts.json")).unwrap() == json!([limit()]));
+    assert!(r.stdout.lines().filter(|l| l.starts_with("kept ")).count() == 3 && serde_json::from_str::<Value>(&t.read("pw-facts.json")).unwrap() == json!([limit()]));
     assert_eq!(init(&["--pin", "main"]).code, 2);                         // a name can be moved: a commit id only
     std::fs::create_dir(t.join("fresh")).unwrap();
     assert!(init(&["--pin", pin]).code == 0 && check(&declare(&t.join("fresh"), &json!([]), &[]), &[], &vec![]).code == 0);   // an empty declaration passes
@@ -584,4 +584,23 @@ fn test_init_hook_stops_a_commit_that_leaves_a_fact_disagreeing() {
     assert!(!stopped.status.success() && String::from_utf8_lossy(&stopped.stderr).contains("the declared facts do not hold"));
     let again = pw_args(&["init", "--repo", &t.s(), "--pin", &"0".repeat(40), "--hook"]);
     assert!(again.stdout.contains("there is a pre-commit hook already"));
+}
+
+/// pw init on a repository set up already: the job is said as the kept workflow has it, and the
+/// first steps are not offered again (#28).
+#[test]
+fn test_init_on_a_repository_set_up_already_says_what_is_there() {
+    let t = Tmp::new();
+    std::process::Command::new("git").args(["init", "-q"]).current_dir(t.path()).output().unwrap();
+    let old = "a".repeat(40);
+    t.write(".github/workflows/facts.yml", &format!("jobs:\n  facts:\n    steps:\n      - uses: sugipamo/parallelworld@{}\n", old));
+    t.write("pw-facts.json", &dumps(&json!([{"name": "limit", "type": "Nat", "places": ["a.md", "b.md"]}])));
+    let r = pw_args(&["init", "--repo", &t.s(), "--pin", &"b".repeat(40), "--hook"]);
+    assert!(r.stdout.contains(&format!("The CI job uses sugipamo/parallelworld@{}, kept as it is.", &old[..12])), "{}", r.stdout);
+    assert!(r.stdout.contains("to move up, change the commit on its uses: line") && r.stdout.contains(&"b".repeat(12)));
+    assert!(r.stdout.contains("1 fact(s) are declared here already") && !r.stdout.contains("Next:"), "{}", r.stdout);
+    // a repository with nothing yet: the job written now, and the first steps
+    let u = Tmp::new();
+    let r = pw_args(&["init", "--repo", &u.s(), "--pin", &"c".repeat(40)]);
+    assert!(r.stdout.contains(&format!("The CI job uses sugipamo/parallelworld@{}", &"c".repeat(12))) && r.stdout.contains("Next:"), "{}", r.stdout);
 }
