@@ -1060,3 +1060,50 @@ def test_what_a_measured_reader_alone_cannot_settle_is_put_to_a_person(tmp_path,
     assert check.run(repo, str(tmp_path / "pw-log.jsonl")) is True
     out = capsys.readouterr().out
     assert "each was read blind by a measured reader" in out and "pw confirm --who NAME" in out and "pw maintain (a blind reading)" not in out
+
+
+def test_a_person_settles_what_waits_on_one_by_answering_each_reading(tmp_path):
+    """pw confirm --ask shows each reading a fact waits on a person for, with its passage, and
+    takes y (confirm), n (reject), s (skip) or q (stop); then the record says who settled it."""
+    import json
+    from pwt import check
+    from pwt.core import pw_binary
+    (tmp_path / "a.md").write_text("## Stale\n\nA lock goes stale after 90 seconds.\n")
+    (tmp_path / "b.md").write_text("## Stale\n\nLocks older than 90 seconds are stale.\n")
+    repo, record = str(tmp_path), str(tmp_path / "pw-log.jsonl")
+    _measure(repo, opus=27)
+    (tmp_path / "pw-facts.json").write_text(json.dumps([{"name": "stale", "type": "Nat", "gloss": "seconds until a lock is stale", "places": ["a.md::Stale", "b.md::Stale"]}]))
+    k = Kernel(record, gate=LeanGate(), actor="reader")
+    k.sync_facts(str(tmp_path / "pw-facts.json"))
+    h = next(iter(k.state().facts))
+    k.read_place(h, "a.md::Stale", "90", cwd=repo, quote="A lock goes stale after 90 seconds.", blind=True, model="opus")
+    k.read_place(h, "b.md::Stale", "90", cwd=repo, quote="Locks older than 90 seconds are stale.", blind=True, model="opus")
+    ask = lambda answers, *a: subprocess.run([pw_binary(), "confirm", "--repo", repo, "--ask", *a], input=answers, capture_output=True, text=True)
+    r = ask("s\nq\n", "--who", "alice")
+    assert "a.md::Stale" in r.stdout and "because it says: A lock goes stale after 90 seconds." in r.stdout and "nothing was confirmed" in r.stdout
+    assert "sign_off" not in open(record).read()
+    r = ask("maybe\ny\ny\n", "--who", "alice")                               # (an answer it does not take is asked again)
+    assert r.stdout.count("Does the place say that?") == 3 and r.stdout.count("confirmed M:") == 2 and "(by alice)" in r.stdout
+    assert check.run(repo, record) is False                                  # both places stand, confirmed by a person
+    assert ask("", "--who", "alice").stdout.strip() == "nothing was confirmed or rejected"     # (nothing waits any more)
+
+
+def test_start_puts_what_waits_on_a_person_to_one(tmp_path):
+    """pw start, with every place read by a measured reader and a fact still waiting on a person:
+    nothing is read again, and without a terminal it says how to settle it (pw confirm --ask)."""
+    import json
+    from pwt.core import pw_binary
+    (tmp_path / "a.md").write_text("## Stale\n\nA lock goes stale after 90 seconds.\n")
+    (tmp_path / "b.md").write_text("## Stale\n\nLocks older than 90 seconds are stale.\n")
+    repo = str(tmp_path)
+    _measure(repo, opus=27)
+    (tmp_path / "pw-facts.json").write_text(json.dumps([{"name": "stale", "type": "Nat", "gloss": "seconds until a lock is stale", "places": ["a.md::Stale", "b.md::Stale"]}]))
+    k = Kernel(str(tmp_path / "pw-log.jsonl"), gate=LeanGate(), actor="reader")
+    k.sync_facts(str(tmp_path / "pw-facts.json"))
+    h = next(iter(k.state().facts))
+    for at, q in (("a.md::Stale", "A lock goes stale after 90 seconds."), ("b.md::Stale", "Locks older than 90 seconds are stale.")):
+        k.read_place(h, at, "90", cwd=repo, quote=q, blind=True, model="opus")
+    r = subprocess.run([pw_binary(), "start", "--repo", repo, "--model", "opus"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                       env={**os.environ, "PW_CLAUDE": str(tmp_path / "no-claude")})
+    assert "4. Every place is read as it is now" in r.stdout, r.stdout + r.stderr          # (reading again would add nothing)
+    assert f"6. Some readings only a person can settle: pw confirm --ask --repo {repo}" in r.stdout and r.returncode == 1

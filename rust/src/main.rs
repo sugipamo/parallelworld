@@ -340,7 +340,7 @@ fn run(args: &[String]) -> R<i32> {
 
 /// Let a person confirm what an agent said a place says (pw/confirm.py).
 fn confirm(args: &[String]) -> R<i32> {
-    let (mut repo, mut who, mut reject, mut lean_dir, mut readings) = (".".to_string(), None, false, lean::lean_dir(), vec![]);
+    let (mut repo, mut who, mut reject, mut lean_dir, mut readings, mut ask) = (".".to_string(), None, false, lean::lean_dir(), vec![], false);
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].clone();
@@ -350,7 +350,8 @@ fn confirm(args: &[String]) -> R<i32> {
             "--lean-dir" => lean_dir = value("a directory")?.into(),
             "--who" => who = Some(value("a name")?),
             "--reject" => reject = true,
-            x if x.starts_with("--") => return Err(format!("unknown argument {}; pw confirm [--repo DIR] [--who NAME [--reject] M:...]", x)),
+            "--ask" => ask = true,
+            x if x.starts_with("--") => return Err(format!("unknown argument {}; pw confirm [--repo DIR] [--ask] [--who NAME [--reject] M:...]", x)),
             m => readings.push(m.to_string()),
         }
         i += 1;
@@ -375,8 +376,25 @@ fn confirm(args: &[String]) -> R<i32> {
     let report = kernel::recheck(&mut st, &judge, &facts, cwd)?;
     let signed = st.signed();
     let mut todo = vec![];
-    for d in list(&report, "decisions") {
+    // --ask: the readings a fact waits on a person for, one by one, each answered as it is shown
+    let (mut said, mut asker): (Vec<(String, bool)>, Option<String>) = (vec![], None);
+    let stdin = std::io::stdin();
+    let answer = |prompt: &str| -> Option<String> {
+        use std::io::{BufRead, Write};
+        print!("{}", prompt);
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        (stdin.lock().read_line(&mut line).ok()? > 0).then(|| line.trim().to_string())
+    };
+    if ask {
+        asker = who.clone().or_else(|| std::process::Command::new("git").args(["config", "user.name"]).current_dir(cwd).output().ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|n| !n.is_empty()));
+    }
+    'facts: for d in list(&report, "decisions") {
         for p in list(&d, "places") {
+            if ask && p["stands"].as_bool().unwrap_or(true) {
+                continue;
+            }
             if s(&p, "by") == "stated" && !signed.contains(s(&p, "m")) {
                 todo.push(s(&p, "m").to_string());
                 let (quote, anchor) = st.quote(s(&p, "m"));
@@ -390,9 +408,44 @@ fn confirm(args: &[String]) -> R<i32> {
                         format!("passage:  {}{}", cut(&passage, 600).replace('\n', "\n             "), more)
                     }
                 };
-                println!("{}  {}\n   reads as: {}\n   {}\n", s(&p, "m"), at, s(&p, "reads as"), shown);
+                if !ask {
+                    println!("{}  {}\n   reads as: {}\n   {}\n", s(&p, "m"), at, s(&p, "reads as"), shown);
+                    continue;
+                }
+                println!("{}: {}\n   {}  ({})\n   a blind reader read it as: {}\n   {}", s(&d, "fact"), s(&d, "text"), at, s(&p, "m"), s(&p, "reads as"), shown);
+                let reply = loop {
+                    match answer("   Does the place say that? [y]es / [n]o / [s]kip / [q]uit: ").as_deref().map(str::to_lowercase).as_deref() {
+                        Some("y" | "yes") => break "y",
+                        Some("n" | "no") => break "n",
+                        Some("s" | "skip" | "") => break "s",
+                        Some("q" | "quit") | None => break "q",
+                        _ => continue,
+                    }
+                };
+                println!();
+                match reply {
+                    "q" => break 'facts,
+                    "s" => continue,
+                    yes => said.push((s(&p, "m").to_string(), yes == "y")),
+                }
             }
         }
+    }
+    if ask {
+        if said.is_empty() {
+            println!("nothing was confirmed or rejected");
+            return Ok(0);
+        }
+        let who = match asker {
+            Some(w) => w,
+            None => answer("Your name, as the record is to keep it: ").filter(|n| !n.is_empty()).ok_or("a confirmation is by someone: give a name (or --who NAME)")?,
+        };
+        for (m, yes) in &said {
+            kernel::with_record(&record, &who, |st| kernel::sign_off(st, m, &who, *yes).map(|_| ()))?;
+            println!("{} {} (by {})", if *yes { "confirmed" } else { "rejected " }, m, who);
+        }
+        println!("Commit pw-log.jsonl: the confirmations are in it.");
+        return Ok(0);
     }
     let how = if todo.is_empty() { String::new() } else { format!("; confirm with: pw confirm --who NAME {}", todo.join(" ")) };
     println!("{} reading(s) nobody has confirmed{}", todo.len(), how);
@@ -607,6 +660,8 @@ const CONFIRM_USAGE: &str = "pw confirm: let a person confirm what an agent said
   pw confirm [--repo DIR]                         the readings nobody has confirmed, each beside its passage
   pw confirm [--repo DIR] --who NAME M:... M:...  confirm these readings (they hold for the text as it is)
   pw confirm [--repo DIR] --who NAME --reject M:...
+  pw confirm [--repo DIR] --ask [--who NAME]      the readings a fact waits on a person for, one by one:
+                                                  each shown with its passage, answered y / n / s(kip) / q(uit)
 ";
 
 const FACTS_USAGE: &str = r#"pw help facts: how pw-facts.json declares what a repository states in several places
@@ -691,7 +746,9 @@ const START_USAGE: &str = "pw start: the way in, one step at a time
 
 Does what is not done yet, and says what each step costs before it is taken: pw init; facts
 proposed by an agent (pw discover --new), if none are declared; pw calibrate, if the reader is not
-measured here; pw maintain; and pw check. Run it again to go on from where it stopped. Without
+measured here; pw maintain; and pw check. Where a fact then waits on a person (a reading no rule
+lets stand), each such reading is shown with its passage to be confirmed or rejected (pw confirm
+--ask), if there is a terminal to answer at. Run it again to go on from where it stopped. Without
 --yes, it stops before each step that calls an agent and says how to go on.
 ";
 

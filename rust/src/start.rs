@@ -7,6 +7,7 @@
 //!   3. pw calibrate                    the reader is not measured here, under its instructions
 //!   4. pw maintain                     places nobody has read, as they are now
 //!   5. pw check
+//!   6. pw confirm --ask               a reading only a person can settle, at a terminal (no cost)
 use crate::agent;
 use crate::kernel;
 use crate::util::*;
@@ -50,6 +51,15 @@ fn agreed(step: &Step, yes: bool) -> bool {
     }
     println!("Stopped (nothing was spent). pw start goes on from here.");
     false
+}
+
+/// Whether a reading stated by a reader, which no person has confirmed or rejected, keeps a fact from holding.
+fn waits_on_a_person(repo: &Path) -> bool {
+    Command::new(agent::me()).args(["check", "--repo", &repo.display().to_string(), "--json"]).output().ok()
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+        .map_or(false, |rep| rep["decisions"].as_array().into_iter().flatten().flat_map(|d| d["places"].as_array().into_iter().flatten())
+            .any(|p| p["by"] == "stated" && !p["stands"].as_bool().unwrap_or(true)
+                 && !p["has"].get("confirmed by a person").and_then(Value::as_bool).unwrap_or(false)))
 }
 
 fn declared(repo: &Path) -> R<Vec<Value>> {
@@ -144,7 +154,9 @@ pub fn command(args: &[String]) -> R<i32> {
         .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
         .map_or(true, |rep| rep["decisions"].as_array().map_or(false, |ds| ds.iter().any(|d| {
             d["unread"].as_array().map_or(false, |u| !u.is_empty())
-                || d["places"].as_array().map_or(false, |ps| ps.iter().any(|p| !p["stands"].as_bool().unwrap_or(true)))
+                // (a reading by a measured reader that still does not stand waits on a person, not on reading again)
+                || d["places"].as_array().map_or(false, |ps| ps.iter().any(|p| !p["stands"].as_bool().unwrap_or(true)
+                    && !(p["by"] == "stated" && p["has"].get("blind").and_then(Value::as_bool).unwrap_or(false))))
         })));
     if unread {
         agent::ready()?;
@@ -160,7 +172,18 @@ pub fn command(args: &[String]) -> R<i32> {
 
     // 5. where it stands
     println!("\n5. The check, as CI runs it: pw check");
-    let code = run(&["check".into(), "--repo".into(), r.clone()])?;
+    let mut code = run(&["check".into(), "--repo".into(), r.clone()])?;
+    // 6. what only a person can settle: a reading no rule lets stand, put to whoever is at the terminal
+    if code == 1 && waits_on_a_person(&repo) {
+        if std::io::stdin().is_terminal() {
+            println!("\n6. Readings only a person can settle (no cost): pw confirm --ask");
+            run(&["confirm".into(), "--repo".into(), r.clone(), "--ask".into()])?;
+            println!("\nThe check again: pw check");
+            code = run(&["check".into(), "--repo".into(), r.clone()])?;
+        } else {
+            println!("\n6. Some readings only a person can settle: pw confirm --ask --repo {} (in a terminal; each is shown with its passage, no cost)", r);
+        }
+    }
     if code == 0 {
         let changed: Vec<&str> = KEPT.iter().zip(&before).filter(|(f, b)| std::fs::read(repo.join(f)).ok() != **b).map(|(f, _)| *f).collect();
         if changed.is_empty() {
