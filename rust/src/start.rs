@@ -190,6 +190,7 @@ pub fn command(args: &[String]) -> R<i32> {
             println!("\nDone. Nothing changed: there is nothing to commit.");
         } else {
             println!("\nDone. Commit what changed: {}.", changed.join(", "));
+            println!("(pw init --hook adds a git pre-commit hook that runs pw check before each commit.)");
         }
     } else if code == 1 {
         println!("\nWhat the check says above needs a person (or another step it names). pw start goes on from there when run again.");

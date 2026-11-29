@@ -533,7 +533,7 @@ fn released_at() -> Option<String> {
 }
 
 fn init(args: &[String]) -> R<i32> {
-    let (mut repo, mut pin, mut action) = (".".to_string(), None, "sugipamo/parallelworld".to_string());
+    let (mut repo, mut pin, mut action, mut hook) = (".".to_string(), None, "sugipamo/parallelworld".to_string(), false);
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].clone();
@@ -542,7 +542,8 @@ fn init(args: &[String]) -> R<i32> {
             "--repo" => repo = value("a directory")?,
             "--pin" => pin = Some(value("a commit")?),
             "--action" => action = value("OWNER/REPO")?,
-            other => return Err(format!("unknown argument {}; pw init [--repo DIR] [--pin COMMIT] [--action OWNER/REPO]", other)),
+            "--hook" => hook = true,
+            other => return Err(format!("unknown argument {}; pw init [--repo DIR] [--pin COMMIT] [--action OWNER/REPO] [--hook]", other)),
         }
         i += 1;
     }
@@ -599,6 +600,9 @@ fn init(args: &[String]) -> R<i32> {
         let sep = if now.is_empty() || now.ends_with('\n') { "" } else { "\n" };
         std::fs::write(&attrs, format!("{}{}pw-log.jsonl merge=union\n", now, sep)).map_err(|e| format!("{}: {}", attrs.display(), e))?;
         said.push(format!("{} .gitattributes (pw-log.jsonl merge=union)", if now.is_empty() { "wrote   " } else { "added to" }));
+    }
+    if hook {
+        said.push(pre_commit(cwd)?);
     }
     for line in &said {
         println!("{}", line);
@@ -754,13 +758,46 @@ lets stand), each such reading is shown with its passage to be confirmed or reje
 
 const INIT_USAGE: &str = "pw init: a first step for a repository
 
-  pw init [--repo DIR] [--pin COMMIT] [--action OWNER/REPO]
+  pw init [--repo DIR] [--pin COMMIT] [--action OWNER/REPO] [--hook]
 
 Writes what is missing of: an empty pw-facts.json, the .gitattributes line that keeps both sides
 of the record when branches merge, and .github/workflows/facts.yml, a CI job that runs this tool
 as an action pinned to a commit (by default the commit of this tool's checkout). Changes nothing
-that is there.
+that is there. With --hook, also a git pre-commit hook that runs pw check before each commit: a
+fact whose places disagree stops the commit (git commit --no-verify skips it once).
 ";
+
+/// The git hook that holds the declared facts against the files before each commit (pw init --hook).
+const PRE_COMMIT: &str = r#"#!/bin/sh
+# parallelworld: hold the declared facts against the files before a commit (written by pw init --hook).
+# A fact whose places say different things stops the commit; a reading no rule lets stand yet is
+# only warned about (the CI job holds those). What is checked is the files as they are in the
+# working tree, staged or not. To commit regardless, once: git commit --no-verify
+command -v pw >/dev/null 2>&1 || { echo "pre-commit: pw is not on PATH; the facts are not checked" >&2; exit 0; }
+pw check --repo "$(git rev-parse --show-toplevel)" --unconfirmed warn
+code=$?
+if [ "$code" -eq 2 ]; then
+    echo "pre-commit: the facts could not be checked (see above); committing anyway" >&2
+    exit 0
+fi
+[ "$code" -eq 0 ] || echo "pre-commit: the declared facts do not hold (see above). Fix the places, or commit with --no-verify" >&2
+exit "$code"
+"#;
+
+fn pre_commit(repo: &Path) -> R<String> {
+    let dir = std::process::Command::new("git").args(["rev-parse", "--git-path", "hooks"]).current_dir(repo).output().ok()
+        .filter(|o| o.status.success()).map(|o| repo.join(String::from_utf8_lossy(&o.stdout).trim()))
+        .ok_or("--hook: this is not a git repository")?;
+    let path = dir.join("pre-commit");
+    if path.exists() {
+        return Ok(format!("kept     {} (there is a pre-commit hook already; add `pw check --repo . --unconfirmed warn` to it)", path.display()));
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
+    std::fs::write(&path, PRE_COMMIT).map_err(|e| format!("{}: {}", path.display(), e))?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {}", path.display(), e))?;
+    Ok(format!("wrote    {} (pw check before each commit; git commit --no-verify skips it once)", path.display()))
+}
 
 /// Options the agent commands share, from the command line.
 fn agent_opts(args: &[String], usage: &str) -> R<(agent::Opts, Vec<(String, String)>)> {

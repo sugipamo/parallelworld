@@ -552,3 +552,31 @@ fn test_a_list_is_edited_where_it_stands_and_what_is_not_read_stays() {
     assert_eq!(got["files"]["pyproject.toml"][1].as_str().unwrap(), "[project]\nclassifiers = [\n    'A'\n]\n");
     assert!(got["by hand"].as_array().unwrap().is_empty(), "{}", got);
 }
+
+/// pw init --hook: a pre-commit hook that runs pw check; a fact whose places disagree stops the commit.
+#[test]
+fn test_init_hook_stops_a_commit_that_leaves_a_fact_disagreeing() {
+    let t = Tmp::new();
+    let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(t.path()).output().unwrap();
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "t@t"]);
+    git(&["config", "user.name", "t"]);
+    t.write("k.py", "LIMIT = 14\n");
+    t.write("doc.md", "## Limits\n\nAt most 14.\n");
+    let r = pw_args(&["init", "--repo", &t.s(), "--pin", &"0".repeat(40), "--hook"]);
+    assert!(r.code == 0 && r.stdout.contains("pre-commit (pw check before each commit"), "{}{}", r.stdout, r.stderr);
+    t.write("pw-facts.json", &dumps(&json!([{"name": "limit", "type": "Nat", "places": [
+        {"at": "k.py", "read": {"find": r"LIMIT = (\d+)", "as": "nat"}}, {"at": "doc.md::Limits", "read": {"find": r"most (\d+)", "as": "nat"}}]}])));
+    let bin = Path::new(pw()).parent().unwrap().display().to_string();
+    let path = format!("{}:{}", bin, std::env::var("PATH").unwrap_or_default());
+    let commit = |msg: &str| std::process::Command::new("git").args(["commit", "-q", "-m", msg]).env("PATH", &path).current_dir(t.path()).output().unwrap();
+    git(&["add", "-A"]);
+    let ok = commit("first");
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    t.write("k.py", "LIMIT = 15\n");                       // the code moves on, the document does not
+    git(&["add", "-A"]);
+    let stopped = commit("second");
+    assert!(!stopped.status.success() && String::from_utf8_lossy(&stopped.stderr).contains("the declared facts do not hold"));
+    let again = pw_args(&["init", "--repo", &t.s(), "--pin", &"0".repeat(40), "--hook"]);
+    assert!(again.stdout.contains("there is a pre-commit hook already"));
+}
