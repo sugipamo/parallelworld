@@ -315,7 +315,7 @@ pub fn plan(repo: &Path, lean_dir: &Path, facts: &[Value], suppose: &Map<String,
                 let rd = decl.get("reader").filter(|r| !r.is_null()).ok_or("it is read by a reader, not by a way of reading")?;
                 let now = text_of(&path, &mut texts);
                 let part = part_of(&now, s(&p, "at")).filter(|x| now.matches(x.as_str()).count() == 1).ok_or("the part cannot be pointed at in the file as text")?;
-                let new = now.replacen(&part, &if s(rd, "language") == "pattern" { text::write_pattern(rd, &part, to)? } else { text::write_value(rd, &part, to)? }, 1);
+                let new = now.replacen(&part, &if s(rd, "language") == "pattern" && rd.get("find").and_then(Value::as_str).is_some() { text::write_pattern(rd, &part, to)? } else { text::write_value(rd, &part, to)? }, 1);
                 unchanged_elsewhere(&st, &declared, &path, s(&d, "h"), s(&p, "at"), &now, &new, to)?;
                 Ok(new)
             })();

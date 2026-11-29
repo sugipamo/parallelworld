@@ -658,7 +658,8 @@ def test_what_was_laid_down_is_written_into_the_places_and_read_back(tmp_path):
     fs, _ = declare({"is": "safe", "by": "alice"})
     got = propagate(cwd, fs, {"limit": 850, "modes": ["fast"]})
     assert got["files"]["app.py"][1].startswith('def run(mode="safe", limit=0.85):') and got["written"][0]["by"] == [SUPPOSED]
-    assert [b["fact"] for b in got["by hand"]] == ["mode", "modes"] and "find" in got["by hand"][1]["why"]   # a list is not written back
+    assert [b["fact"] for b in got["by hand"]] == ["mode"]                                     # (prose; the list is written back:)
+    assert 'MODES = ["fast"]' in got["files"]["app.py"][1]
     assert json.loads((tmp_path / "pw-facts.json").read_text()) == fs
     # supposing something against what a person laid down is refused, and nothing is written for that fact
     got = propagate(cwd, fs, {"mode": "turbo"})
@@ -734,23 +735,23 @@ def test_a_definition_takes_its_value_from_other_facts(tmp_path):
 
 
 def test_an_agent_may_propose_the_new_text_of_a_place_and_it_is_read_back(tmp_path):
-    """Where a pattern cannot write (a list, prose), an agent's proposed text is taken only if
+    """Where nothing can write mechanically (a list written as YAML items, prose), an agent's proposed text is taken only if
     it is an edit, leaves every other declared place as it reads, and reads back as the value."""
     import json
-    code = 'MODES = ["fast", "safe"]\nDEFAULT = "fast"\n'
-    (tmp_path / "app.py").write_text(code)
+    code = "modes:\n  - fast\n  - safe\ndefault: fast\n"
+    (tmp_path / "app.yaml").write_text(code)
     (tmp_path / "doc.md").write_text("## Modes\n\nThe modes are `fast` and `safe`. The default is `fast`.\n")
     cwd = str(tmp_path)
     facts = [{"name": "modes", "type": "List String", "gloss": "the modes, sorted", "instructions": [{"is": ["fast", "safe", "turbo"], "by": "alice"}],
-              "places": [{"at": "app.py", "read": {"find_all": '"(\\w+)"[,\\]]', "sort": True}}, "doc.md::Modes"]},
-             {"name": "default", "type": "String", "places": [{"at": "app.py", "read": {"find": 'DEFAULT = "(\\w+)"'}}]}]
+              "places": [{"at": "app.yaml", "read": {"find_all": "- (\\w+)", "sort": True}}, "doc.md::Modes"]},
+             {"name": "default", "type": "String", "places": [{"at": "app.yaml", "read": {"find": "default: (\\w+)"}}]}]
     (tmp_path / "pw-facts.json").write_text(json.dumps(facts))
     k = Kernel(str(tmp_path / "pw-log.jsonl"), gate=LeanGate())
     k.sync_facts(str(tmp_path / "pw-facts.json"))
     h = next(h for h, f in k.state().facts.items() if f["name"] == "modes")
     k.read_place(h, "doc.md::Modes", '["fast", "safe"]', cwd=cwd, quote="The modes are `fast` and `safe`. The default is `fast`.")
     got = propagate(cwd, facts)
-    assert [b["at"] for b in got["by hand"]] == ["app.py", "doc.md::Modes"] and got["files"] == {}       # without an agent: left by hand
+    assert [b["at"] for b in got["by hand"]] == ["app.yaml", "doc.md::Modes"] and got["files"] == {}       # without an agent: left by hand
 
     new_doc = "## Modes\n\nThe modes are `fast`, `safe` and `turbo`. The default is `fast`.\n"
     log = tmp_path.parent / "prompts.jsonl"
@@ -758,13 +759,13 @@ def test_an_agent_may_propose_the_new_text_of_a_place_and_it_is_read_back(tmp_pa
         log.write_text("")
         return {"edit": edit, "log": str(log),
                 "read": {"doc.md::Modes": {"object": read, "quote": "The modes are `fast`, `safe` and `turbo`. The default is `fast`."}}}
-    good = {"app.py": 'MODES = ["fast", "safe", "turbo"]\nDEFAULT = "fast"\n', "doc.md::Modes": new_doc}
+    good = {"app.yaml": "modes:\n  - fast\n  - safe\n  - turbo\ndefault: fast\n", "doc.md::Modes": new_doc}
 
     got = propagate(cwd, facts, told=told(good))
-    assert [(w["at"], w["how"]) for w in got["written"]] == [("app.py", "changed by an agent; read back with its pattern"),
+    assert [(w["at"], w["how"]) for w in got["written"]] == [("app.yaml", "changed by an agent; read back with its pattern"),
                                                              ("doc.md::Modes", "changed by an agent; read back by a blind reader")]
-    assert got["files"]["app.py"][1] == good["app.py"] and got["files"]["doc.md"][1] == new_doc and not got["by hand"]
-    assert len(got["readings"]) == 1 and (tmp_path / "app.py").read_text() == code                       # nothing written by looking
+    assert got["files"]["app.yaml"][1] == good["app.yaml"] and got["files"]["doc.md"][1] == new_doc and not got["by hand"]
+    assert len(got["readings"]) == 1 and (tmp_path / "app.yaml").read_text() == code                     # nothing written by looking
     sessions = [json.loads(l) for l in log.read_text().splitlines()]
     assert [s["env"].get("PW_TOOLS", "read") for s in sessions] == ["edit", "read"]
     assert "The modes are `fast` and `safe`." in sessions[0]["prompt"] and "alice" not in sessions[1]["prompt"]
@@ -772,28 +773,28 @@ def test_an_agent_may_propose_the_new_text_of_a_place_and_it_is_read_back(tmp_pa
 
     # written, with the reader's reading taken over: the places now say what was laid down
     propagate(cwd, facts, told=told(good), apply=True)
-    assert (tmp_path / "app.py").read_text() == good["app.py"] and (tmp_path / "doc.md").read_text() == new_doc
+    assert (tmp_path / "app.yaml").read_text() == good["app.yaml"] and (tmp_path / "doc.md").read_text() == new_doc
     r = next(d for d in k.recheck(cwd)["decisions"] if d["fact"] == "modes")
     assert r["state"] in ("current", "re-established") and all("against" not in p for p in r["places"]), r
-    (tmp_path / "app.py").write_text(code)
+    (tmp_path / "app.yaml").write_text(code)
     (tmp_path / "doc.md").write_text("## Modes\n\nThe modes are `fast` and `safe`. The default is `fast`.\n")
 
     def why(answers, read='["fast", "safe", "turbo"]'):
         got = propagate(cwd, facts, told=told(answers, read))
         return {b["at"]: b["why"] for b in got["by hand"]}, got
     # the edit does not give the value when read back
-    assert "reads as" in why({**good, "app.py": 'MODES = ["fast", "turbo"]\nDEFAULT = "fast"\n'})[0]["app.py"]
+    assert "reads as" in why({**good, "app.yaml": "modes:\n  - fast\n  - turbo\ndefault: fast\n"})[0]["app.yaml"]
     # the edit would change what another declared place reads as
-    assert "would read as" in why({**good, "app.py": 'MODES = ["fast", "safe", "turbo"]\nDEFAULT = "turbo"\n'})[0]["app.py"]
+    assert "would read as" in why({**good, "app.yaml": "modes:\n  - fast\n  - safe\n  - turbo\ndefault: turbo\n"})[0]["app.yaml"]
     # a rewrite, not an edit
-    assert "rewrote" in why({**good, "app.py": "# modes\n" * 60 + 'MODES = ["fast", "safe", "turbo"]\nDEFAULT = "fast"\n'})[0]["app.py"]
+    assert "rewrote" in why({**good, "app.yaml": "# modes\n" * 60 + good["app.yaml"]})[0]["app.yaml"]
     # no answer; the passage returned as it was; and an agent that says it cannot
-    assert "no answer" in why({"doc.md::Modes": new_doc})[0]["app.py"]
-    assert "unchanged" in why({**good, "app.py": code})[0]["app.py"]
-    assert "cannot be done: no room" in why({**good, "app.py": {"cannot": "no room"}})[0]["app.py"]
+    assert "no answer" in why({"doc.md::Modes": new_doc})[0]["app.yaml"]
+    assert "unchanged" in why({**good, "app.yaml": code})[0]["app.yaml"]
+    assert "cannot be done: no room" in why({**good, "app.yaml": {"cannot": "no room"}})[0]["app.yaml"]
     # the blind reader does not read the value off the proposed prose: the prose is not taken
     left, got = why(good, '["fast", "safe"]')
-    assert "a blind reader shown it reads" in left["doc.md::Modes"] and "doc.md" not in got["files"] and "app.py" in got["files"]
+    assert "a blind reader shown it reads" in left["doc.md::Modes"] and "doc.md" not in got["files"] and "app.yaml" in got["files"]
 
 
 def test_checking_does_not_write_to_the_record(tmp_path, capsys):
@@ -996,7 +997,30 @@ def test_a_value_read_by_its_structure_is_written_back_as_the_file_writes_it(tmp
     facts[0]["type"], facts[0]["instructions"] = "List String", [{"is": ["0.2.0"], "by": "alice"}]
     (tmp_path / "pw-facts.json").write_text(json.dumps(facts))
     got = propagate(str(tmp_path), facts)
-    assert "package.json" not in got["files"] and "not a list" in next(b["why"] for b in got["by hand"] if b["at"] == "package.json")
+    assert got["files"]["package.json"][1] == '{"version": "0.1.0", "list": ["0.2.0"]}\n' and got["files"]["list.py"][1] == 'L = ["0.2.0"]\n'
+
+
+def test_a_list_is_written_back_as_the_file_writes_lists(tmp_path):
+    """A bracketed list read by its structure: entries taken out, new ones added after the last,
+    in the list's own quotes and layout; the order of what is read, where the reading does not sort (#3)."""
+    import json
+    (tmp_path / "pyproject.toml").write_text("[project]\nclassifiers = [\n    'A',\n    'B',\n]\nkeywords = ['x', 'y']\n")
+    (tmp_path / "tools.rs").write_text('pub const TOOLS: [&str; 2] = ["read_place", "not_stated"];\n')
+    (tmp_path / "doc.md").write_text("## Tools\n\n`read_place`, `not_stated`.\n")
+    facts = [{"name": "classifiers", "type": "List String", "instructions": [{"is": ["A", "C"], "by": "alice"}], "places": [
+                 {"at": "pyproject.toml", "read": {"data": "project.classifiers", "sort": True}}]},
+             {"name": "tools", "type": "List String", "instructions": [{"is": ["read_place", "not_stated", "tools"], "by": "alice"}], "places": [
+                 {"at": "tools.rs", "read": {"rust": "value", "item": "TOOLS"}}, "doc.md::Tools"]}]
+    (tmp_path / "pw-facts.json").write_text(json.dumps(facts))
+    k = Kernel(str(tmp_path / "pw-log.jsonl"), gate=LeanGate())
+    k.sync_facts(str(tmp_path / "pw-facts.json"))
+    h = next(h for h, f in k.state().facts.items() if f["name"] == "tools")
+    k.read_place(h, "doc.md::Tools", '["read_place", "not_stated"]', cwd=str(tmp_path), quote="`read_place`, `not_stated`.")
+    got = propagate(str(tmp_path), facts)
+    files = {p: new for p, (_, new) in got["files"].items()}
+    assert files["pyproject.toml"] == "[project]\nclassifiers = [\n    'A',\n    'C',\n]\nkeywords = ['x', 'y']\n", files     # one a line, as it was
+    assert files["tools.rs"] == 'pub const TOOLS: [&str; 2] = ["read_place", "not_stated", "tools"];\n'          # (the length in the type is the file's to fix)
+    assert [b["at"] for b in got["by hand"]] == ["doc.md::Tools"]
 
 
 def test_a_place_that_lists_some_entries_stands_while_another_place_waits_to_be_read(tmp_path):

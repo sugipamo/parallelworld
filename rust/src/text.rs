@@ -63,7 +63,8 @@ pub fn write_value(rd: &Value, text: &str, term: &str) -> R<String> {
     let now = compute(rd, text).map_err(|e| format!("it cannot be read now: {}", e))?;
     let (was, to): (Value, Value) = match (serde_json::from_str(&now), serde_json::from_str(term)) {
         (Ok(a @ (Value::String(_) | Value::Number(_))), Ok(b @ (Value::String(_) | Value::Number(_)))) => (a, b),
-        _ => return Err("only one value (a string or a number), not a list, can be written back into its place".into()),
+        (Ok(Value::Array(_)), Ok(Value::Array(_))) => return write_list(rd, text, &now, term),
+        _ => return Err("only one value (a string or a number), or a list of them, can be written back into its place".into()),
     };
     let plain = |v: &Value| match v { Value::String(x) => x.clone(), other => other.to_string() };
     let (old, new) = (plain(&was), plain(&to));
@@ -109,6 +110,117 @@ pub fn write_value(rd: &Value, text: &str, term: &str) -> R<String> {
         }
     }
     Ok(written)
+}
+
+/// The text with the one bracketed list a structured way of reading reads ([...] in TOML, JSON,
+/// YAML, Rust or Python, (...) or {...} in Python) changed to hold `term`'s entries: entries it no
+/// longer has are taken out, new ones added after the last, each written as the list writes the
+/// others (the same quotes; one per line, with the same indent, where the list is written so). Where
+/// the way of reading does not sort, the entries are put in `term`'s order. Read back, it has to give `term`.
+pub fn write_list(rd: &Value, text: &str, now: &str, term: &str) -> R<String> {
+    let (was, to): (Vec<Value>, Vec<Value>) = (serde_json::from_str(now).map_err(|e| e.to_string())?, serde_json::from_str(term).map_err(|e| e.to_string())?);
+    let lit = |v: &Value| -> Option<String> { match v { Value::String(x) => Some(x.clone()), Value::Number(n) if n.is_i64() => Some(n.to_string()), _ => None } };
+    if was.iter().chain(&to).any(|v| lit(v).is_none()) || to.is_empty() {
+        return Err("only a list of strings or whole numbers, with at least one entry, can be written back".into());
+    }
+    if to.iter().chain(&was).filter_map(|v| v.as_str()).any(|x| x.contains(['"', '\'', '\\', '\n'])) {
+        return Err("an entry would need quoting to be written: change the list by hand".into());
+    }
+    // the bracketed lists of the text whose entries are what is read now
+    let bytes = text.as_bytes();
+    let pairs = [(b'[', b']'), (b'(', b')'), (b'{', b'}')];
+    let mut spans = vec![];
+    for (i, &b) in bytes.iter().enumerate() {
+        let Some(&(_, close)) = pairs.iter().find(|(o, _)| *o == b) else { continue };
+        let (mut depth, mut quote, mut end) = (0i32, None::<u8>, None);
+        for (j, &c) in bytes.iter().enumerate().skip(i) {
+            match quote {
+                Some(q) => if c == q && bytes[j - 1] != b'\\' { quote = None },
+                None if c == b'"' || c == b'\'' => quote = Some(c),
+                None if c == b => depth += 1,
+                None if c == close => { depth -= 1; if depth == 0 { end = Some(j); break } }
+                None => {}
+            }
+        }
+        let Some(end) = end else { continue };
+        let inner = &text[i + 1..end];
+        let items: Vec<&str> = split_top(inner).into_iter().map(str::trim).filter(|x| !x.is_empty()).collect();
+        let values: Vec<String> = items.iter().filter_map(|x| unquote(x)).collect();
+        if values.len() == items.len() && !items.is_empty() {
+            let (mut a, mut b): (Vec<String>, Vec<String>) = (values.clone(), was.iter().filter_map(lit).collect());
+            a.sort();
+            b.sort();
+            if a == b {
+                spans.push((i + 1, end, items.iter().map(|x| x.to_string()).collect::<Vec<_>>()));
+            }
+        }
+    }
+    let (start, end, items) = match spans.len() {
+        1 => spans.remove(0),
+        0 => return Err("the entries are not written in the place as one bracketed list of literals ([...]): change the list by hand".into()),
+        n => return Err(format!("the entries are written in {} lists in the place; which one is read cannot be told", n)),
+    };
+    let inner = &text[start..end];
+    let quote = items.iter().find_map(|x| x.chars().next().filter(|c| *c == '"' || *c == '\'')).unwrap_or('"');
+    let spell = |v: &Value| match v { Value::String(x) => format!("{}{}{}", quote, x, quote), other => other.to_string() };
+    let sorts = rd.get("sort").and_then(Value::as_bool).unwrap_or(false);
+    let wanted: Vec<String> = to.iter().filter_map(lit).collect();
+    let kept: Vec<String> = if sorts {
+        let mut k: Vec<String> = items.iter().filter(|x| unquote(x).map_or(false, |v| wanted.contains(&v))).cloned().collect();
+        let had: Vec<String> = items.iter().filter_map(|x| unquote(x)).collect();
+        k.extend(to.iter().filter(|v| !had.contains(&lit(v).unwrap())).map(spell));
+        k
+    } else {
+        to.iter().map(|v| items.iter().find(|x| unquote(x) == lit(v)).cloned().unwrap_or_else(|| spell(v))).collect()
+    };
+    let trailing = inner.trim_end().ends_with(',');
+    let body = if inner.contains('\n') {
+        // one entry per line, as the list was: the indent of its first entry, and the closing line as it was
+        let indent: String = inner.lines().find(|l| !l.trim().is_empty()).map(|l| l.chars().take_while(|c| c.is_whitespace()).collect()).unwrap_or_default();
+        let close_indent: String = inner.rsplit('\n').next().unwrap_or("").to_string();
+        let lines: Vec<String> = kept.iter().map(|x| format!("{}{}", indent, x)).collect();
+        format!("\n{}{}\n{}", lines.join(",\n"), if trailing { "," } else { "" }, close_indent)
+    } else {
+        let sep = if inner.contains(", ") || !inner.contains(',') { ", " } else { "," };
+        let pad = inner.starts_with(' ');
+        format!("{}{}{}{}", if pad { " " } else { "" }, kept.join(sep), if trailing { "," } else { "" }, if pad { " " } else { "" })
+    };
+    let written = format!("{}{}{}", &text[..start], body, &text[end..]);
+    let back = compute(rd, &written).map_err(|e| format!("after writing, the place can no longer be read: {}", e))?;
+    let (mut a, mut b): (Vec<Value>, Vec<Value>) = (serde_json::from_str(&back).unwrap_or_default(), to.clone());
+    if sorts { a.sort_by_key(|v| v.to_string()); b.sort_by_key(|v| v.to_string()); }
+    if a != b {
+        return Err(format!("after writing, the place reads as {}, not {}", back, term));
+    }
+    Ok(written)
+}
+
+/// The pieces of a list's inside, split at the commas that are not inside quotes or brackets.
+fn split_top(inner: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut quote, mut from) = (vec![], 0i32, None::<char>, 0);
+    let chars: Vec<(usize, char)> = inner.char_indices().collect();
+    for (k, &(i, c)) in chars.iter().enumerate() {
+        match quote {
+            Some(q) => if c == q && (k == 0 || chars[k - 1].1 != '\\') { quote = None },
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if "([{".contains(c) => depth += 1,
+            None if ")]}".contains(c) => depth -= 1,
+            None if c == ',' && depth == 0 => { out.push(&inner[from..i]); from = i + 1; }
+            None => {}
+        }
+    }
+    out.push(&inner[from..]);
+    out
+}
+
+/// A string or whole-number literal as it is written ("x", 'x', 14): its value; None for anything else.
+fn unquote(item: &str) -> Option<String> {
+    let item = item.trim();
+    let q = item.chars().next()?;
+    if (q == '"' || q == '\'') && item.len() >= 2 && item.ends_with(q) && !item[1..item.len() - 1].contains(q) {
+        return Some(item[1..item.len() - 1].to_string());
+    }
+    (item.chars().all(|c| c.is_ascii_digit()) && !item.is_empty()).then(|| item.to_string())
 }
 
 fn lines_keep(text: &str) -> Vec<&str> {
