@@ -112,11 +112,13 @@ pub fn write_value(rd: &Value, text: &str, term: &str) -> R<String> {
     Ok(written)
 }
 
-/// The text with the one bracketed list a structured way of reading reads ([...] in TOML, JSON,
-/// YAML, Rust or Python, (...) or {...} in Python) changed to hold `term`'s entries: entries it no
-/// longer has are taken out, new ones added after the last, each written as the list writes the
-/// others (the same quotes; one per line, with the same indent, where the list is written so). Where
-/// the way of reading does not sort, the entries are put in `term`'s order. Read back, it has to give `term`.
+/// The text with the one bracketed list a way of reading reads ([...] in TOML, JSON, YAML, Rust
+/// or Python, (...) or {...} in Python) changed to hold `term`'s entries, edited where it stands:
+/// an entry no longer laid down is taken out with its comma, a new one is added after the last
+/// entry, written as the list writes the others (the same quotes; on a line of its own, with the
+/// same indent, where the list has one entry a line). Entries the way of reading does not read (a
+/// class name among the functions of `__all__`) are left where they are. Where the way of reading
+/// does not sort, the entries it reads have to end in `term`'s order. Read back, it has to give `term`.
 pub fn write_list(rd: &Value, text: &str, now: &str, term: &str) -> R<String> {
     let (was, to): (Vec<Value>, Vec<Value>) = (serde_json::from_str(now).map_err(|e| e.to_string())?, serde_json::from_str(term).map_err(|e| e.to_string())?);
     let lit = |v: &Value| -> Option<String> { match v { Value::String(x) => Some(x.clone()), Value::Number(n) if n.is_i64() => Some(n.to_string()), _ => None } };
@@ -126,10 +128,13 @@ pub fn write_list(rd: &Value, text: &str, now: &str, term: &str) -> R<String> {
     if to.iter().chain(&was).filter_map(|v| v.as_str()).any(|x| x.contains(['"', '\'', '\\', '\n'])) {
         return Err("an entry would need quoting to be written: change the list by hand".into());
     }
-    // the bracketed lists of the text whose entries are what is read now
+    let was_s: Vec<String> = was.iter().filter_map(lit).collect();
+    let to_s: Vec<String> = to.iter().filter_map(lit).collect();
+    let sorted = |v: &[String]| { let mut v = v.to_vec(); v.sort(); v };
+    // the bracketed lists of literals in which every entry read now is written (and maybe others)
     let bytes = text.as_bytes();
     let pairs = [(b'[', b']'), (b'(', b')'), (b'{', b'}')];
-    let mut spans = vec![];
+    let (mut spans, mut near) = (vec![], false);
     for (i, &b) in bytes.iter().enumerate() {
         let Some(&(_, close)) = pairs.iter().find(|(o, _)| *o == b) else { continue };
         let (mut depth, mut quote, mut end) = (0i32, None::<u8>, None);
@@ -143,56 +148,119 @@ pub fn write_list(rd: &Value, text: &str, now: &str, term: &str) -> R<String> {
             }
         }
         let Some(end) = end else { continue };
-        let inner = &text[i + 1..end];
-        let items: Vec<&str> = split_top(inner).into_iter().map(str::trim).filter(|x| !x.is_empty()).collect();
-        let values: Vec<String> = items.iter().filter_map(|x| unquote(x)).collect();
-        if values.len() == items.len() && !items.is_empty() {
-            let (mut a, mut b): (Vec<String>, Vec<String>) = (values.clone(), was.iter().filter_map(lit).collect());
-            a.sort();
-            b.sort();
-            if a == b {
-                spans.push((i + 1, end, items.iter().map(|x| x.to_string()).collect::<Vec<_>>()));
-            }
+        let items = items_of(&text[i + 1..end], i + 1);
+        if items.is_empty() || items.iter().any(|(_, _, v)| v.is_none()) {
+            continue;
+        }
+        let read: Vec<String> = items.iter().filter_map(|(_, _, v)| v.clone()).filter(|v| was_s.contains(v)).collect();
+        if sorted(&read) == sorted(&was_s) {
+            spans.push((i + 1, end, items));
+        } else if !read.is_empty() {
+            near = true;
         }
     }
     let (start, end, items) = match spans.len() {
         1 => spans.remove(0),
+        0 if near => return Err("no one bracketed list in the place holds every entry read now: change the list by hand".into()),
         0 => return Err("the entries are not written in the place as one bracketed list of literals ([...]): change the list by hand".into()),
         n => return Err(format!("the entries are written in {} lists in the place; which one is read cannot be told", n)),
     };
-    let inner = &text[start..end];
-    let quote = items.iter().find_map(|x| x.chars().next().filter(|c| *c == '"' || *c == '\'')).unwrap_or('"');
-    let spell = |v: &Value| match v { Value::String(x) => format!("{}{}{}", quote, x, quote), other => other.to_string() };
     let sorts = rd.get("sort").and_then(Value::as_bool).unwrap_or(false);
-    let wanted: Vec<String> = to.iter().filter_map(lit).collect();
-    let kept: Vec<String> = if sorts {
-        let mut k: Vec<String> = items.iter().filter(|x| unquote(x).map_or(false, |v| wanted.contains(&v))).cloned().collect();
-        let had: Vec<String> = items.iter().filter_map(|x| unquote(x)).collect();
-        k.extend(to.iter().filter(|v| !had.contains(&lit(v).unwrap())).map(spell));
-        k
+    let others = items.iter().any(|(_, _, v)| !was_s.contains(v.as_ref().unwrap()));
+    let inner = &text[start..end];
+    let quote = items.iter().find_map(|(a, _, _)| text[*a..].chars().next().filter(|c| *c == '"' || *c == '\'')).unwrap_or('"');
+    let spell = |x: &str, like_number: bool| if like_number { x.to_string() } else { format!("{}{}{}", quote, x, quote) };
+    let number = |x: &str| to.iter().chain(&was).any(|v| v.is_number() && lit(v).as_deref() == Some(x));
+    // what stays, in the file's order; then what is new, after the last entry
+    let keep: Vec<usize> = (0..items.len()).filter(|k| { let v = items[*k].2.as_ref().unwrap(); !was_s.contains(v) || to_s.contains(v) }).collect();
+    let had: Vec<String> = keep.iter().map(|k| items[*k].2.clone().unwrap()).collect();
+    let mut added: Vec<String> = to_s.iter().filter(|v| !had.contains(v)).cloned().collect();
+    if !sorts {
+        // the entries read have to come out in the laid-down order: where they already do, only new ones are appended
+        let read_kept: Vec<String> = had.iter().filter(|v| was_s.contains(v)).cloned().collect();
+        let in_order = to_s.iter().filter(|v| read_kept.contains(v)).cloned().collect::<Vec<_>>() == read_kept;
+        if !in_order {
+            if others {
+                return Err("the list holds entries the way of reading does not read, and the laid-down order cannot be made around them: change the list by hand".into());
+            }
+            // nothing else is in it: the entries are put in the laid-down order
+            added = to_s.clone();
+            return render(text, start, end, inner, &[], &added.iter().map(|x| spell(x, number(x))).collect::<Vec<_>>(), &items, rd, &to, sorts);
+        }
+    }
+    added.retain(|x| !x.is_empty());
+    let kept_text: Vec<(usize, usize)> = keep.iter().map(|k| (items[*k].0, items[*k].1)).collect();
+    render(text, start, end, inner, &kept_text, &added.iter().map(|x| spell(x, number(x))).collect::<Vec<_>>(), &items, rd, &to, sorts)
+}
+
+/// The list's inside with only the kept entries (as they are written, where they are) and the
+/// new ones after the last of them; or, where none is kept, the new ones laid out as the list was.
+fn render(text: &str, start: usize, end: usize, inner: &str, kept: &[(usize, usize)], added: &[String], items: &[(usize, usize, Option<String>)],
+          rd: &Value, to: &[Value], sorts: bool) -> R<String> {
+    let line_of = |a: usize| text[..a].matches('\n').count();
+    let one_a_line = inner.contains('\n') && (items.len() < 2 || items.windows(2).all(|w| line_of(w[0].0) != line_of(w[1].0)));
+    let indent: String = inner.lines().find(|l| !l.trim().is_empty()).map(|l| l.chars().take_while(|c| c.is_whitespace()).collect()).unwrap_or_default();
+    let body = if kept.is_empty() {
+        let trailing = inner.trim_end().ends_with(',');
+        if inner.contains('\n') {
+            let close_indent: String = inner.rsplit('\n').next().unwrap_or("").to_string();
+            let sep = if one_a_line { format!(",\n{}", indent) } else { ", ".into() };
+            format!("\n{}{}{}\n{}", indent, added.join(&sep), if trailing { "," } else { "" }, close_indent)
+        } else {
+            let pad = inner.starts_with(' ');
+            let sep = if inner.contains(", ") || !inner.contains(',') { ", " } else { "," };
+            format!("{}{}{}{}", if pad { " " } else { "" }, added.join(sep), if trailing { "," } else { "" }, if pad { " " } else { "" })
+        }
     } else {
-        to.iter().map(|v| items.iter().find(|x| unquote(x) == lit(v)).cloned().unwrap_or_else(|| spell(v))).collect()
-    };
-    let trailing = inner.trim_end().ends_with(',');
-    let body = if inner.contains('\n') {
-        // one entry per line, as the list was: the indent of its first entry, and the closing line as it was
-        let indent: String = inner.lines().find(|l| !l.trim().is_empty()).map(|l| l.chars().take_while(|c| c.is_whitespace()).collect()).unwrap_or_default();
-        let close_indent: String = inner.rsplit('\n').next().unwrap_or("").to_string();
-        let lines: Vec<String> = kept.iter().map(|x| format!("{}{}", indent, x)).collect();
-        format!("\n{}{}\n{}", lines.join(",\n"), if trailing { "," } else { "" }, close_indent)
-    } else {
-        let sep = if inner.contains(", ") || !inner.contains(',') { ", " } else { "," };
-        let pad = inner.starts_with(' ');
-        format!("{}{}{}{}", if pad { " " } else { "" }, kept.join(sep), if trailing { "," } else { "" }, if pad { " " } else { "" })
+        // what goes: an entry with the separator after it; the last entry, with the separator before it
+        let ranges: Vec<(usize, usize)> = items.iter().enumerate().filter(|(_, it)| !kept.contains(&(it.0, it.1))).map(|(k, it)| {
+            match items.get(k + 1) {
+                Some(next) if items[k + 1..].iter().any(|x| kept.contains(&(x.0, x.1))) => (it.0, next.0),
+                _ => (items[..k].iter().rev().find(|x| kept.contains(&(x.0, x.1))).map_or(it.0, |p| p.1), it.1),
+            }
+        }).collect();
+        let gone = |x: usize| ranges.iter().any(|(a, b)| x >= *a && x < *b);
+        let after = kept.iter().map(|k| k.1).max().unwrap();
+        let sep = if one_a_line { format!(",\n{}", indent) } else { ", ".into() };
+        let mut out = String::new();
+        for (x, c) in text[start..end].char_indices().map(|(x, c)| (x + start, c)) {
+            if x == after {
+                out.extend(added.iter().map(|a| format!("{}{}", sep, a)));
+            }
+            if !gone(x) {
+                out.push(c);
+            }
+        }
+        if after == end {
+            out.extend(added.iter().map(|a| format!("{}{}", sep, a)));
+        }
+        out
     };
     let written = format!("{}{}{}", &text[..start], body, &text[end..]);
     let back = compute(rd, &written).map_err(|e| format!("after writing, the place can no longer be read: {}", e))?;
-    let (mut a, mut b): (Vec<Value>, Vec<Value>) = (serde_json::from_str(&back).unwrap_or_default(), to.clone());
+    let (mut a, mut b): (Vec<Value>, Vec<Value>) = (serde_json::from_str(&back).unwrap_or_default(), to.to_vec());
     if sorts { a.sort_by_key(|v| v.to_string()); b.sort_by_key(|v| v.to_string()); }
     if a != b {
-        return Err(format!("after writing, the place reads as {}, not {}", back, term));
+        return Err(format!("after writing, the place reads as {}, not {}", back, serde_json::to_string(to).unwrap_or_default()));
     }
     Ok(written)
+}
+
+/// The entries of a list's inside: (start, end) in the text, and the value of each literal (None
+/// for anything that is not a string or whole-number literal).
+fn items_of(inner: &str, offset: usize) -> Vec<(usize, usize, Option<String>)> {
+    let mut out = vec![];
+    let mut from = 0;
+    for piece in split_top(inner) {
+        let lead = piece.len() - piece.trim_start().len();
+        let item = piece.trim();
+        if !item.is_empty() {
+            let a = offset + from + lead;
+            out.push((a, a + item.len(), unquote(item)));
+        }
+        from += piece.len() + 1;
+    }
+    out
 }
 
 /// The pieces of a list's inside, split at the commas that are not inside quotes or brackets.

@@ -529,3 +529,26 @@ fn test_install_takes_a_published_executable_only_if_it_is_the_one_named() {
 fn pw_cmd_version(exe: &Path) -> String {
     output(std::process::Command::new(exe).arg("version"), None).stdout
 }
+
+/// pw propagate edits a bracketed list where it stands: what the way of reading does not read
+/// (the classes in __all__) stays, the entry no longer laid down goes with its comma, the new one
+/// comes after the last entry; several to a line, or one a line, as the list was (#27).
+#[test]
+fn test_a_list_is_edited_where_it_stands_and_what_is_not_read_stays() {
+    let t = Tmp::new();
+    let all = "__all__ = [\n    \"Client\", \"get_client\", \"send\",\n    \"get_status\",\n    \"call\", \"MessageType\"\n]\n";
+    t.write("lib.py", all);
+    t.write("pyproject.toml", "[project]\nclassifiers = [\n    'A',\n    'B'\n]\n");
+    let facts = json!([
+        {"name": "functions", "type": "List String", "instructions": [{"is": ["call", "get_client", "send", "zz_extra"], "by": "alice"}],
+         "places": [{"at": "lib.py::__all__", "read": {"find_all": "\"([a-z][a-z_]*)\"", "sort": true}}]},
+        {"name": "classifiers", "type": "List String", "instructions": [{"is": ["A"], "by": "alice"}],
+         "places": [{"at": "pyproject.toml", "read": {"data": "project.classifiers", "sort": true}}]}]);
+    t.write("pw-facts.json", &dumps(&facts));
+    let r = pw_args(&["propagate", "--repo", &t.s(), "--json"]);
+    let got: Value = serde_json::from_str(&r.stdout).unwrap_or_else(|_| panic!("{}{}", r.stdout, r.stderr));
+    assert_eq!(got["files"]["lib.py"][1].as_str().unwrap(),
+               "__all__ = [\n    \"Client\", \"get_client\", \"send\",\n    \"call\", \"MessageType\", \"zz_extra\"\n]\n", "{}", got);
+    assert_eq!(got["files"]["pyproject.toml"][1].as_str().unwrap(), "[project]\nclassifiers = [\n    'A'\n]\n");
+    assert!(got["by hand"].as_array().unwrap().is_empty(), "{}", got);
+}
