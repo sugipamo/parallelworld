@@ -1,4 +1,4 @@
-"""The kernel and the Lean gate, as the tests (and some experiments) use them: the pw executable, called as a program.
+"""The kernel and the Lean gate, as some experiments use them (the tests once did): the pw executable, called as a program.
 
 Nothing in Python judges or writes the record. Every verdict and every line of the record comes
 from the Rust build; this module only asks it and reads its answers:
@@ -9,7 +9,7 @@ from the Rust build; this module only asks it and reads its answers:
     pw check    hold the declared facts against the files
     pw mcp      the readers' tools (pw maintain starts it)
 
-`Kernel` and `LeanGate` keep the methods the Python implementation had, so that the tests read as
+`Kernel` and `LeanGate` keep the methods the Python implementation had, so that the experiments read as
 they did. This is not part of the tool: the tool is the one executable.
 """
 import functools

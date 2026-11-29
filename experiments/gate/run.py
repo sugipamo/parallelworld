@@ -28,7 +28,7 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "tests"))        # pwt: the tests' way of asking the pw executable
+sys.path.insert(0, os.path.join(ROOT, "experiments"))        # pwt: the experiments' way of asking the pw executable
 
 from pwt.core import Kernel
 from pwt.kernel import INSTRUCTIONS, KernelError, pattern      # noqa: E402
