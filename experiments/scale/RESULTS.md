@@ -3,7 +3,7 @@
 事実の数が増えたとき、`pw.check` に何秒かかるか。
 
 ```
-python experiments/scale/run.py --sizes 5 20 50 --out experiments/scale/results/after.json
+cargo run --release --example scale -- --sizes 5 20 50 --out ../experiments/scale/results/after.json     # rust/ で
 ```
 
 N 個の事実を持つリポジトリを作る（どの事実も、コードと文書の表の 2 箇所をパターンで読む）。毎回新しいプロセスで測る。
@@ -55,8 +55,8 @@ N 個の事実を持つリポジトリを作る（どの事実も、コードと
 判定と記録を Rust 版に移したあと、同じ作り方のリポジトリで測り直した。`--lean always` が以前と同じ条件（比較を全部 Lean に通す）、`--lean needed` がいまの既定（書き下した値はそのまま比べる。ここでは何も Lean に通さない）。
 
 ```
-python experiments/scale/run.py --sizes 5 20 50 --lean always --out experiments/scale/results/rust-always.json
-python experiments/scale/run.py --sizes 5 20 50 --lean needed --out experiments/scale/results/rust-needed.json
+cargo run --release --example scale -- --sizes 5 20 50 --lean always --out ../experiments/scale/results/rust-always.json     # rust/ で
+cargo run --release --example scale -- --sizes 5 20 50 --lean needed --out ../experiments/scale/results/rust-needed.json     # rust/ で
 ```
 
 | 事実 | cold | warm | verify | one | cold（needed） | warm（needed） |
@@ -68,3 +68,13 @@ python experiments/scale/run.py --sizes 5 20 50 --lean needed --out experiments/
 - 記録に証明がそろった状態の確認（warm）は、事実の数によらず 0.3 秒（Python 版では 50 個で 1.6 秒）。CI の `--verify` は 50 個で 0.7 秒（同 12.6 秒、まとめて通すようにしてからは 2.3 秒）。
 - cold は Lean の実行がほとんどで、Python 版とほぼ同じ。
 - いまの既定では、定義のない宣言は Lean を呼ばずに 0.1 秒で確かめ終わる。
+
+## その後：Rust のプログラムにした
+
+`run.py` を Rust のプログラム（`rust/examples/scale.rs`）に書き直し、Python 版を消した。引数（`--sizes`、`--lean`、`--out`）と出力は同じ。
+
+```
+cargo run --release --example scale -- --sizes 5 20 50     # rust/ で
+```
+
+消す前に、`--sizes 5 20` を `--lean always` と `--lean needed` で両方に通した。確かめる条件（警告・失敗の数、検証した証明の数）はどれも通り、表の形も同じ。違うのは秒数だけで、回すたびに変わる（`--lean always` の cold で 0.1〜1 秒。`--lean needed` は全部同じだった）。

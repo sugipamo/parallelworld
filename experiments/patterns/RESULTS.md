@@ -3,7 +3,7 @@
 仕様書 §6 に「パターンは、構文ではなく文字の並びを見ている。コードの書き方が変わると黙って別の値を読む」とある。どのくらい起きるかを、宣言済みのパターン 32 箇所（このリポジトリ 16、miclow 16）で測った。
 
 ```
-python experiments/patterns/run.py . <miclow> --out experiments/patterns/results/edits.json
+cargo run --release --example patterns -- .. <miclow> --out ../experiments/patterns/results/edits.json     # rust/ で
 ```
 
 箇所のファイルの写しに、機械的に編集を当てる。Python・TOML・JSON は、編集後も構文として通り、意味が同じであることを確かめたものだけを数えた。
@@ -52,7 +52,7 @@ python experiments/patterns/run.py . <miclow> --out experiments/patterns/results
 上の結果を受けて、Python の構文木と、TOML・JSON の構造から値を取る読み方を Kernel に足した（仕様書 §2）。32 箇所のうち 19 箇所はそれで読める（`structured.json`）。残りは Rust、Markdown、書式のないテキストで、パターンのまま。その 19 箇所に、パターンのときと**同じ編集**を当てて比べた。
 
 ```
-python experiments/patterns/run.py . <miclow> --structured experiments/patterns/structured.json --out experiments/patterns/results/structured.json
+cargo run --release --example patterns -- .. <miclow> --structured ../experiments/patterns/structured.json --out ../experiments/patterns/results/structured.json
 ```
 
 | | 編集 | 期待どおり | 読めないと報告 | 別の値 / 見逃し |
@@ -71,7 +71,7 @@ python experiments/patterns/run.py . <miclow> --structured experiments/patterns/
 上の比較で残ったのは、構文を解けないファイルの箇所だった。Rust の構文で読む読み方（`{"rust": ...}`、仕様書 §2）を足したので、miclow の Rust の箇所のうち 3 つを、それで読む形にして同じ編集を当てた（`structured-rust.json`）。読み方は、構造体のフィールドを serde のとおりに（`rename` を当て、`skip` を除く）、`impl` の中の文字列リテラル、`match` の腕が場合分けする文字列。
 
 ```
-python experiments/patterns/run.py <miclow> --structured experiments/patterns/structured-rust.json --out experiments/patterns/results/structured-rust.json
+cargo run --release --example patterns -- <miclow> --structured ../experiments/patterns/structured-rust.json --out ../experiments/patterns/results/structured-rust.json
 ```
 
 Rust のファイルも、編集のあとに Rust として解けるか、値を変えない書き換えなら書いてあることが同じか（コメントと空白を除いたトークン列）を確かめ、そうでない編集は数えない（Python・TOML・JSON と同じ扱い）。以前は Rust を解けなかったので確かめておらず、腕の 1 行目だけを写して括弧が閉じない「項目の追加」や、Rust では 1 文字のリテラルになる `'…'` への書き換えも数えていた。
@@ -98,3 +98,21 @@ Rust のファイルも、編集のあとに Rust として解けるか、値を
 - 編集は機械的に作ったもので、人やエージェントが実際にする書き換えの分布ではない。
 - Rust は意味が同じかどうかを確かめていない。明らかに無害な編集（コメント、空行、改行コード）以外は「未確認」として結果に印を付けてある。
 - 対象は 2 つのリポジトリの 32 箇所。パターンの書き手は同じ系統のモデル。
+
+## その後：Rust のプログラムにした
+
+`run.py` を Rust のプログラム（`rust/examples/patterns.rs`）に書き直し、Python 版を消した。引数と出力は同じ。`rust/` で動かすので、このリポジトリは `..` と書く。
+
+ファイルの意味が同じかどうかの確かめ方も同じにした。TOML と JSON は中身、Rust はトークン列。Python のファイルは、Python の `ast` の代わりに、実行ファイルと同じ構文解析器（`rustpython-parser`）の構文木で比べる。
+
+消す前に、同じ入力を両方に通して突き合わせた。
+
+| 対象 | 編集 | 表示 | `--out` |
+|------|------|------|---------|
+| このリポジトリ | 68 | 同じ | 1 バイトも違わない |
+| このリポジトリと miclow | 257 | 同じ | 同じ |
+| 同、`--structured structured.json` | 257 | 同じ | 同じ |
+| miclow、`--structured structured-rust.json` | 189 | 同じ | 同じ |
+
+- Python のファイルの箇所への編集は 118 件。残すか捨てるかの判断は、構文木を替えても 1 件も変わらなかった。
+- `structured.json` が挙げる箇所は、いまの宣言では、もう構文・構造で読んでいるか、なくなっている。パターンで読む箇所に当たらないので、構造との比べの表は出ない。構造との比べは `structured-rust.json` の 3 箇所で確かめた。

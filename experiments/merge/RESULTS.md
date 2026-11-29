@@ -3,7 +3,7 @@
 記録（`pw-log.jsonl`）は追記式で、ブランチどうしは両方が足した行を両方残してマージする（`merge=union`）。複数のセッションが同時に動く使い方では、これが毎回起きる。マージ後の判定が、マージの向きによらず同じで、正しいかを確かめた。
 
 ```
-python experiments/merge/run.py --out experiments/merge/results/merges.json
+cargo run --release --example merge -- --out ../experiments/merge/results/merges.json     # rust/ で
 ```
 
 シナリオごとに、本物の git で小さなリポジトリを作る。土台のコミットから 2 本のブランチを切り、それぞれがファイルを変えて `pw.maintain` 相当の記録（計算した読み、等式、証明、目隠しの読み）を足す。a を b に、b を a に、両方の向きでマージして、事実を当て直す。記録は git の `merge=union` に任せ、ほかのファイルの衝突はシナリオが決めたとおりに解く。
@@ -37,3 +37,13 @@ python experiments/merge/run.py --out experiments/merge/results/merges.json
 ## その後：Rust 版で（0.16.0）
 
 判定と記録を Rust 版に移したあと、同じ実験を回し直した。10 通りのマージのどれも、向きによらず同じで、期待どおりだった（`python experiments/merge/run.py`）。
+
+## その後：Rust のプログラムにした
+
+`run.py` を Rust のプログラム（`rust/examples/merge.rs`）に書き直し、Python 版を消した。引数（`--out`）と出力は同じ。
+
+```
+cargo run --release --example merge     # rust/ で
+```
+
+消す前に両方を回して突き合わせた。10 通りのマージの表示も `--out` も、1 バイトも違わなかった（どれも向きによらず同じで、期待どおり）。
