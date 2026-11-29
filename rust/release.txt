@@ -1,4 +1,4 @@
-version=0.19.2
-source=828b146e9ea4dfc8c9fd7e6488ed0a11c27a42002caa02cc84e37e84c390c4d3
-url=https://github.com/sugipamo/parallelworld/releases/download/v0.19.2/pw-0.19.2-linux-x86_64
-sha256=4d4f38c1d9e5542bb791a6e73e9856c90240102d0cb3508b415e0f3f864b6932
+version=0.19.3
+source=bdf0fb3a0131c0640c6a5b06272d9cc8ba01ad3018872eb50c797a1f66f1b59e
+url=https://github.com/sugipamo/parallelworld/releases/download/v0.19.3/pw-0.19.3-linux-x86_64
+sha256=63ece1c39175c9b3caa5a27a076cc0c7926412cb5cb11fc3ceca293a572f95b6
