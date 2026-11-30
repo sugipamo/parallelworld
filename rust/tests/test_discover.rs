@@ -547,3 +547,26 @@ fn test_what_there_is_nothing_to_do_for() {
     assert!(r.code == 2 && r.stderr.contains("--only is one of repair, further, new"));
     assert!(pw_args(&["discover", "--help"]).stdout.starts_with("pw discover:"));
 }
+
+/// A pattern that reads by position or by layout is refused: a likely edit is tried on the place,
+/// and the reading must not change without a word. (Each case is one the audit of three
+/// repositories found: experiments/onboarding/RESULTS.md.)
+#[test]
+fn test_a_pattern_that_reads_by_position_or_layout_is_refused() {
+    let t = Tmp::new();
+    let repo = t.s();
+    t.write("ci.yml", "strategy:\n  matrix:\n    node:\n      - 26\n      - 22\n    steps:\n      - run: test\n");
+    t.write("doc.1", "Time metrics accept units ns, us, ms, s, min, h.\nOther text.\n");
+    t.write("cfg.toml", "[package]\nversion = \"1.2.3\"\n");
+    t.write("app.py", "MODES = [\n    \"fast\",\n    \"safe\",\n]\n");
+    // the last entry before a line, as the lowest version: another entry after it is read instead
+    let e = refused(&repo, "Nat", "ci.yml", json!(22), "- 22", json!({"find": "- (\\d+)\\n\\s+steps:"}));
+    assert!(e.contains("takes the value by its position"), "{}", e);
+    // units read off one physical line: wrapping it loses some
+    let e = refused(&repo, "List String", "doc.1", json!(["h", "min", "ms", "ns", "s", "us"]), "accept units ns, us, ms, s, min, h.",
+                    json!({"find_all": "([a-z]+)", "within": "accept units ([^\\n]*)"}));
+    assert!(e.contains("depends on how the list is laid out"), "{}", e);
+    // read by what names it: kept
+    assert!(screen(&repo, "String", "cfg.toml", json!("1.2.3"), "version = \"1.2.3\"", json!({"find": "^version = \"([0-9.]+)\""})).is_ok());
+    assert!(screen(&repo, "List String", "app.py::MODES", json!(["fast", "safe"]), "\"fast\",", json!({"find_all": "\"(\\w+)\""})).is_ok());
+}

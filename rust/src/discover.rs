@@ -151,8 +151,11 @@ lists may be incomplete. For each thing, search the whole repository for every f
 states it and report each one with `add_place(fact, at, value, quote, ...)`. Report a place even
 if it states a different value from the known ones: that is exactly what the project wants to
 hear about. Search for the value itself, for other ways of writing it, and for the words that
-describe it; look in documentation, code, configuration and build files alike. Do not report a
-place that is already listed. When you have finished searching for a thing, call
+describe it; look in documentation, code, configuration and build files alike. Where only
+documentation is known, look for the code that defines the value (the constant, the default,
+the list or enum it comes from) and the code that interprets or depends on it (a match on the
+option's values, a hard-coded copy of the default, a test that asserts it): those are places
+too, and the ones that matter most. Do not report a place that is already listed. When you have finished searching for a thing, call
 `finished(fact, searched)` for it, whether or not you found anything: a thing you do not call
 it for counts as not searched. Then reply with one line per thing: how you searched and what
 you found.
@@ -369,6 +372,95 @@ fn reads_another(read: &Value, text: &str) -> bool {
     false
 }
 
+/// Where a pattern's groups take their values in a text: the spans of the captures of its last
+/// step (`find` or `find_all`), after each `within` has narrowed it; None where a step does not
+/// match as the reading needs.
+fn capture_spans(read: &Value, text: &str) -> Option<Vec<(usize, usize)>> {
+    let mut start = 0usize;
+    let mut piece = text;
+    for step in list(read, "within").iter().filter_map(Value::as_str) {
+        let re = rx(step).ok()?;
+        let g = re.captures(piece)?.get(1)?;
+        start += g.start();
+        piece = &piece[g.start()..g.end()];
+    }
+    let (last, all) = match read.get("find").and_then(Value::as_str).filter(|x| !x.is_empty()) {
+        Some(f) => (f.to_string(), false),
+        None => (s(read, "find_all").to_string(), true),
+    };
+    let re = rx(&last).ok()?;
+    let spans: Vec<(usize, usize)> = re.captures_iter(piece).filter_map(|c| c.get(1)).map(|g| (start + g.start(), start + g.end())).collect();
+    if spans.is_empty() || (!all && spans.len() != 1) { None } else { Some(spans) }
+}
+
+/// Edits a place is likely to see, tried on its text: a pattern that, after one of them, still
+/// reads but reads something else than it should, reads by position or by shape, and would misread
+/// without a word. Why, if it does. (An edit after which the pattern no longer reads is fine: that
+/// is noticed.)
+///   - a line like the one the value is on, with another value, put before it and after it: one
+///     value read has to stay what it was; a list has to gain that value and nothing else
+///   - a list on one line wrapped onto two, and a blank line put between two entries on lines of
+///     their own: the same entries have to be read
+fn misreads_after_an_edit(read: &Value, text: &str) -> Option<String> {
+    let spans = capture_spans(read, text)?;
+    let now: Value = serde_json::from_str(&compute(read, text).ok()?).ok()?;
+    let many = now.is_array();
+    let as_set = |v: &Value| -> Vec<String> { let mut x: Vec<String> = v.as_array().map(|a| a.iter().map(|e| e.to_string()).collect()).unwrap_or_else(|| vec![v.to_string()]); x.sort(); x };
+    let numeric = s(read, "as") != "string" && s(read, "as") != "";
+    let fresh = if numeric { "987654".to_string() } else { "pwprobe".to_string() };
+    let read_back = |edited: &str| -> Option<Value> { compute(read, edited).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) };
+    let line_of = |at: usize| -> (usize, usize) {
+        let a = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let b = text[at..].find('\n').map_or(text.len(), |i| at + i);
+        (a, b)
+    };
+    let on_its_line = |k: usize| { let (a, b) = line_of(spans[k].0); spans.iter().filter(|(x, _)| *x >= a && *x < b).count() == 1 };
+    // 1. a line like the value's, with another value, before it and after it
+    if let Some(k) = (0..spans.len()).rev().find(|k| on_its_line(*k)) {
+        let (a, b) = line_of(spans[k].0);
+        let copy = format!("{}{}{}", &text[a..spans[k].0], fresh, &text[spans[k].1..b]);
+        for (edited, where_) in [(format!("{}{}\n{}", &text[..a], copy, &text[a..]), "before"), (format!("{}\n{}{}", &text[..b], copy, &text[b..]), "after")] {
+            let Some(got) = read_back(&edited) else { continue };
+            if !many && got != now {
+                return Some(format!("with a line like `{}` put {} the line it reads from, the pattern reads {} instead of {}: it takes the value by its position (the last or the first of its kind), not by what names it. Anchor it on the key, option or label of this value",
+                                    cut(copy.trim(), 80), where_, cut(&got.to_string(), 40), cut(&now.to_string(), 40)));
+            }
+            if many && (s(read, "as") == "permille" || read.get("rewrite").map_or(false, |r| !r.is_null())) {
+                continue;                       // (the new entry would not read as written)
+            }
+            if many {
+                let mut want = as_set(&now);
+                want.push(if numeric { fresh.clone() } else { format!("\"{}\"", fresh) });
+                want.sort();
+                if as_set(&got) != want {
+                    return Some(format!("with an entry added as `{}`, {} the line of another, the pattern reads {} entries where there are {}: it reads the list by where it stands rather than as the list it is. Read the list that defines it, by what names it",
+                                        cut(copy.trim(), 80), where_, as_set(&got).len(), want.len()));
+                }
+            }
+        }
+    }
+    if many && spans.len() > 1 {
+        // 2. wrapped onto two lines, or a blank line between two entries
+        let (x, y) = (spans[spans.len() - 2].1, spans[spans.len() - 1].0);
+        let between = &text[x..y];
+        let edited = if between.contains('\n') {
+            let nl = x + between.find('\n').unwrap();
+            Some((format!("{}\n{}", &text[..nl], &text[nl..]), "a blank line between two entries"))
+        } else {
+            between.rfind(' ').map(|i| (format!("{}\n{}", &text[..x + i], &text[x + i + 1..]), "the line wrapped between two entries"))
+        };
+        if let Some((edited, what)) = edited {
+            if let Some(got) = read_back(&edited) {
+                if as_set(&got) != as_set(&now) {
+                    return Some(format!("with {}, the pattern reads {} entries instead of {}: it depends on how the list is laid out. Let it take each entry wherever it stands in the list (within the list's own brackets or section)",
+                                        what, as_set(&got).len(), as_set(&now).len()));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// How a reported place is to be read: a pattern, or a way of reading by structure.
 pub struct How<'a> {
     pub find: &'a str,
@@ -454,6 +546,9 @@ pub fn screen(repo: &Path, typ: &str, at: &str, value: &Value, quote: &str, how:
             return Err("the pattern fits only the value that is there now: were the value to change, the place would count as \
                         unreadable instead of as saying something else. Do not spell the value in the pattern; write what is \
                         around it and let the group take any value of its kind, e.g. \"([a-z.]+)\" or (\\d+)".into());
+        }
+        if let Some(why) = misreads_after_an_edit(&rd, &text) {
+            return Err(why);
         }
         let kept: Map<String, Value> = rd.as_object().unwrap().iter()
             .filter(|(k, v)| ["find", "find_all", "as", "within", "rewrite"].contains(&k.as_str()) || (k.as_str() == "sort" && truthy(Some(v))))
