@@ -569,4 +569,7 @@ fn test_a_pattern_that_reads_by_position_or_layout_is_refused() {
     // read by what names it: kept
     assert!(screen(&repo, "String", "cfg.toml", json!("1.2.3"), "version = \"1.2.3\"", json!({"find": "^version = \"([0-9.]+)\""})).is_ok());
     assert!(screen(&repo, "List String", "app.py::MODES", json!(["fast", "safe"]), "\"fast\",", json!({"find_all": "\"(\\w+)\""})).is_ok());
+    // the CI job pw init wrote is this tool's own file, not a place of the project
+    t.write(".github/workflows/facts.yml", "      - uses: actions/checkout@abc # v7.0.1\n");
+    assert!(refused(&repo, "String", ".github/workflows/facts.yml", json!("7.0.1"), "# v7.0.1", json!({"find": "# v([0-9.]+)"})).contains("not a file of the project"));
 }

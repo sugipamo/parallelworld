@@ -17,7 +17,7 @@ cd the-repository-to-look-after
 pw start
 ```
 
-- To install a given version: `… | sh -s -- v0.19.8`. `PW_INSTALL_DIR` puts it elsewhere. Only the one file `pw` is installed; delete it to uninstall.
+- To install a given version: `… | sh -s -- v0.19.9`. `PW_INSTALL_DIR` puts it elsewhere. Only the one file `pw` is installed; delete it to uninstall.
 - `pw start` takes, in turn, each step not done yet: set up (`pw init`), have an agent propose facts (`pw discover --new`), measure the reader (`pw calibrate`), have the places read (`pw maintain`), check (`pw check`), and put to you, at a terminal, the readings only a person can settle (`pw confirm --ask`). Before each step that calls an agent (the `claude` CLI; it costs money) it says what it will do and how much one session may spend, and stops unless you answer yes or gave `--yes`. Run it again to go on from where it stopped. On the small repositories it was tried on, a first run cost $5 to $7, most of it measuring the reader and reading long documents.
 - `pw start --second-model M` measures a second model too and has it read what rests on one reader, so that such a reading can stand without a person.
 

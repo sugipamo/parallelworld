@@ -57,7 +57,8 @@ const FACTS: &str = "pw-facts.json";
 const LONG_WHOLE: usize = 20_000;
 const LOG: &str = "pw-log.jsonl";
 const CALIBRATION: &str = "pw-calibration.json";
-const OWN: [&str; 3] = [FACTS, LOG, CALIBRATION];      // the list of places, the record and the measurements are not places themselves
+// the list of places, the record, the measurements and the CI job pw init wrote are this tool's, not places
+const OWN: [&str; 4] = [FACTS, LOG, CALIBRATION, ".github/workflows/facts.yml"];
 const TYPES: [&str; 5] = ["Int", "List Nat", "List String", "Nat", "String"];      // (sorted, as they are named in a refusal)
 
 const HOW: &str = r#"You are looking through a project's files for places that state the same thing, so that the
@@ -142,7 +143,8 @@ What to report for a place
   rather than from prose about it, and give the list's own place where there is one.
 
 Each report is checked against the file, and you are told what is wrong: fix it and report again.
-Ignore pw-facts.json, pw-log.jsonl, pw-calibration.json and anything under .git.
+Ignore pw-facts.json, pw-log.jsonl, pw-calibration.json, .github/workflows/facts.yml (this tool's own
+files) and anything under .git.
 "#;
 
 const FURTHER: &str = r#"
@@ -151,11 +153,14 @@ lists may be incomplete. For each thing, search the whole repository for every f
 states it and report each one with `add_place(fact, at, value, quote, ...)`. Report a place even
 if it states a different value from the known ones: that is exactly what the project wants to
 hear about. Search for the value itself, for other ways of writing it, and for the words that
-describe it; look in documentation, code, configuration and build files alike. Where only
-documentation is known, look for the code that defines the value (the constant, the default,
-the list or enum it comes from) and the code that interprets or depends on it (a match on the
-option's values, a hard-coded copy of the default, a test that asserts it): those are places
-too, and the ones that matter most. Do not report a place that is already listed. When you have finished searching for a thing, call
+describe it; look in documentation, code, configuration and build files alike, each of them:
+  - documentation: the README, every page of the docs (how-to guides, references, changelogs),
+    help texts and man pages, docstrings
+  - code: the constant, default, list or enum the value comes from, and the code that
+    interprets or depends on it (a match on an option's values, a hard-coded copy of a default,
+    a test that asserts it)
+Do not stop at one kind because the places known so far are of that kind. Do not report a place
+that is already listed. When you have finished searching for a thing, call
 `finished(fact, searched)` for it, whether or not you found anything: a thing you do not call
 it for counts as not searched. Then reply with one line per thing: how you searched and what
 you found.
@@ -191,7 +196,7 @@ apart and would mislead someone if they did; leave out anything stated only once
   type   one of String, Nat, Int, List String, List Nat
   gloss  one sentence saying exactly what the value is, precise enough that someone shown a
          single place and nothing else could read the value off it (for a list: what the entries
-         are, and that they are sorted). Say what the value is, not how it is used elsewhere:
+         are; a list is compared as a set of entries, so do not say its order matters). Say what the value is, not how it is used elsewhere:
          each place is shown alone to a reader who has to recognise it as stating this, and
          "the words a response starts with, which the client parses" cannot be checked from
          the one file that defines the words. "the status words of a response" can.
