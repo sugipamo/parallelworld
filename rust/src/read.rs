@@ -300,10 +300,13 @@ pub fn reader(read: &Value, at: &str) -> R<Value> {
         }
         return Ok(Value::Object(out));
     }
-    known(&["find", "find_all", "as", "sort", "unique", "within", "rewrite"])?;
+    known(&["find", "find_all", "as", "sort", "unique", "within", "rewrite", "each"])?;
     let (find, find_all) = (r.get("find").and_then(Value::as_str), r.get("find_all").and_then(Value::as_str));
     if find.is_some() == find_all.is_some() {
         return Err("give exactly one of find and find_all".into());
+    }
+    if flag(r, "each") && find.is_none() {
+        return Err("\"each\" goes with find: every match has to give the one value".into());
     }
     let plain = |p: &str, what: &str, groups: Option<usize>| -> R<usize> {
         if regex::Regex::new(r"\(\?[=!<P]|\\[1-9]").unwrap().is_match(p) {
@@ -323,6 +326,9 @@ pub fn reader(read: &Value, at: &str) -> R<Value> {
     out.insert("language".into(), json!("pattern"));
     out.insert("as".into(), json!(kind));
     out.insert(if find.is_some() { "find" } else { "find_all" }.into(), json!(find.or(find_all).unwrap()));
+    if flag(r, "each") {
+        out.insert("each".into(), json!(true));        // (only when given: a way of reading without it is as it was)
+    }
     if find_all.is_some() {
         out.insert("sort".into(), json!(flag(r, "sort")));
         out.insert("unique".into(), json!(flag(r, "unique")));
@@ -394,6 +400,21 @@ pub fn read_pattern(rd: &Value, text: &str) -> R<String> {
     }
     let kind = rd["as"].as_str().unwrap_or("string");
     if find.is_some() {
+        if rd.get("each").and_then(Value::as_bool).unwrap_or(false) {
+            // the value is stated at every match: each has to say the same
+            if found.is_empty() {
+                return Err("the pattern matches nothing here; with \"each\" it has to match at least once".into());
+            }
+            let mut said: Vec<(String, usize)> = vec![];
+            for f in &found {
+                match said.iter_mut().find(|(v, _)| v == f) { Some(x) => x.1 += 1, None => said.push((f.clone(), 1)) }
+            }
+            if said.len() > 1 {
+                let all: Vec<String> = said.iter().map(|(v, n)| format!("{} ({} time{})", pyrepr(v), n, if *n == 1 { "" } else { "s" })).collect();
+                return Err(format!("the place does not say one value: its {} matches give {}", found.len(), all.join(", ")));
+            }
+            return Ok(term(kind, &found[0])?.1);
+        }
         if found.len() != 1 {
             return Err(format!("the pattern matches {} times here; it has to match exactly once", found.len()));
         }

@@ -101,6 +101,11 @@ What to report for a place
               `find_all` then looks only inside that group. Use it when the place holds several
               things of the same shape and you mean one of them (the choices next to "--format",
               the fields of one struct, the entries of one list).
+    each      optional, with find: true where the file states the value at several places of
+              its own (the same version in each CI job, a default repeated in each section): the
+              pattern then matches every one of them, and all of them have to give the one value.
+              Use it rather than narrowing the pattern to one of them, which leaves the others
+              unchecked.
     rewrite   optional: [pattern, replacement], applied to each piece found. The pattern has to
               match the piece as a whole; the replacement may use \1 ... \9. Use it when the
               place writes the value another way than the other places (["py(\d)(\d+)", "\1.\2"]
@@ -474,12 +479,14 @@ pub struct How<'a> {
     pub within: &'a Value,
     pub rewrite: &'a Value,
     pub structure: &'a Value,
+    pub each: bool,
 }
 
 impl<'a> How<'a> {
     fn of(args: &'a Value) -> How<'a> {
         let text = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
-        How { find: text("find"), find_all: text("find_all"), kind: text("kind"), within: &args["within"], rewrite: &args["rewrite"], structure: &args["structure"] }
+        How { find: text("find"), find_all: text("find_all"), kind: text("kind"), within: &args["within"], rewrite: &args["rewrite"], structure: &args["structure"],
+              each: args.get("each").and_then(Value::as_bool).unwrap_or(false) }
     }
 }
 
@@ -533,6 +540,9 @@ pub fn screen(repo: &Path, typ: &str, at: &str, value: &Value, quote: &str, how:
         if truthy(Some(how.rewrite)) {
             given.insert("rewrite".into(), how.rewrite.clone());
         }
+        if how.each {
+            given.insert("each".into(), json!(true));
+        }
         let worked = reader(&Value::Object(given), "(a pattern)").and_then(|rd| {
             let term = compute(&rd, &text)?;
             let term = if s(&rd, "as") == "int" { term.replace(['(', ')'], "") } else { term };
@@ -556,7 +566,7 @@ pub fn screen(repo: &Path, typ: &str, at: &str, value: &Value, quote: &str, how:
             return Err(why);
         }
         let kept: Map<String, Value> = rd.as_object().unwrap().iter()
-            .filter(|(k, v)| ["find", "find_all", "as", "within", "rewrite"].contains(&k.as_str()) || (k.as_str() == "sort" && truthy(Some(v))))
+            .filter(|(k, v)| ["find", "find_all", "as", "within", "rewrite"].contains(&k.as_str()) || (["sort", "each"].contains(&k.as_str()) && truthy(Some(v))))
             .map(|(k, v)| (k.clone(), v.clone())).collect();
         read = Value::Object(kept);
     } else {
@@ -653,7 +663,8 @@ pub fn find_tools() -> Value {
         if some {
             ps.push(("some", json!({ "default": false, "type": "boolean" }), false));
         }
-        ps.extend([("within", opt_text(), false), ("rewrite", rewrite(), false), ("structure", structure(), false)]);
+        ps.extend([("within", opt_text(), false), ("rewrite", rewrite(), false), ("structure", structure(), false),
+                   ("each", json!({ "default": false, "type": "boolean" }), false)]);
         ps
     };
     let tool = |name: &str, description: &str, ps: Vec<(&str, Value, bool)>| json!({ "name": name, "description": description, "inputSchema": params(name, &ps) });
@@ -799,10 +810,10 @@ pub fn call_find(name: &str, args: &Value) -> Value {
             for p in list(args, "places") {
                 let one = || -> R<Value> {
                     let keys: Vec<String> = p.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
-                    let mut extra: Vec<&String> = keys.iter().filter(|k| !["at", "value", "quote", "find", "find_all", "kind", "some", "within", "rewrite", "structure"].contains(&k.as_str())).collect();
+                    let mut extra: Vec<&String> = keys.iter().filter(|k| !["at", "value", "quote", "find", "find_all", "kind", "some", "within", "rewrite", "structure", "each"].contains(&k.as_str())).collect();
                     extra.sort();
                     if !extra.is_empty() || !["at", "value", "quote"].iter().all(|k| keys.iter().any(|x| x == k)) {
-                        return Err(format!("a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, some; not {}", pylist(&extra)));
+                        return Err(format!("a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, each, some; not {}", pylist(&extra)));
                     }
                     if truthy(p.get("some")) && !typ.starts_with("List ") {
                         return Err("only a list can be stated in part".into());

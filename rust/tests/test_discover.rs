@@ -181,8 +181,8 @@ fn test_what_the_searching_agent_can_report() {
     assert_eq!(said[17], json!({"error": "say in one sentence exactly what the value is"}));
     assert_eq!(said[18], json!({"error": "a thing stated in one place has nothing to disagree with; give at least two different places"}));
     assert_eq!(said[19], json!({"error": "nothing was kept; fix these places and report the thing again", "places": {
-        "guide.md::Limits": "a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, some; not ['bogus']",
-        "None": "a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, some; not []"}}));
+        "guide.md::Limits": "a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, each, some; not ['bogus']",
+        "None": "a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, each, some; not []"}}));
     assert_eq!(said[20], json!({"error": "every place is marked as stating only some entries; one place has to state the whole list"}));
     assert_eq!(said[21], json!({"error": "nothing was kept; fix these places and report the thing again", "places": {"app.py::run": "only a list can be stated in part"}}));
     assert_eq!(said[22], json!({"kept": "mode", "the places that state the whole agree": false}));       // reported as they are

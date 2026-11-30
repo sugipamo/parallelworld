@@ -604,3 +604,33 @@ fn test_init_on_a_repository_set_up_already_says_what_is_there() {
     let r = pw_args(&["init", "--repo", &u.s(), "--pin", &"c".repeat(40)]);
     assert!(r.stdout.contains(&format!("The CI job uses sugipamo/parallelworld@{}", &"c".repeat(12))) && r.stdout.contains("Next:"), "{}", r.stdout);
 }
+
+/// "each": a value a file states at several places of its own (the same version in each CI job):
+/// every match has to give it; one left behind is said, and propagate writes them all.
+#[test]
+fn test_a_value_stated_at_each_of_several_places_of_one_file() {
+    let t = Tmp::new();
+    let ci = "jobs:\n  test:\n    steps:\n      - uses: astral-sh/setup-uv@v10.3.3\n  lint:\n    steps:\n      - uses: astral-sh/setup-uv@v10.3.3\n";
+    t.write("ci.yml", ci);
+    t.write("doc.md", "## Tools\n\nWe use setup-uv 10.3.3.\n");
+    let facts = json!([{"name": "setup-uv", "type": "String", "places": [
+        {"at": "ci.yml", "read": {"find": "setup-uv@v([0-9.]+)", "each": true}},
+        {"at": "doc.md::Tools", "read": {"find": "setup-uv ([0-9.]+[0-9])"}}]}]);
+    t.write("pw-facts.json", &dumps(&facts));
+    let r = pw_args(&["check", "--repo", &t.s(), "--unconfirmed", "warn"]);
+    assert!(r.code == 0 && r.stdout.contains("ci.yml reads as \"10.3.3\""), "{}", r.stdout);
+    t.write("ci.yml", &ci.replacen("v10.3.3", "v10.4.0", 1));          // one job moved up, the other not
+    let r = pw_args(&["check", "--repo", &t.s(), "--unconfirmed", "warn"]);
+    assert!(r.code == 1 && r.stdout.contains("its 2 matches give '10.4.0' (1 time), '10.3.3' (1 time)"), "{}", r.stdout);
+    // laid down: every match is written
+    t.write("ci.yml", ci);
+    let facts = json!([{"name": "setup-uv", "type": "String", "instructions": [{"is": "10.4.0", "by": "alice"}], "places": [
+        {"at": "ci.yml", "read": {"find": "setup-uv@v([0-9.]+)", "each": true}}]}]);
+    t.write("pw-facts.json", &dumps(&facts));
+    let r = pw_args(&["propagate", "--repo", &t.s(), "--json"]);
+    let got: Value = serde_json::from_str(&r.stdout).unwrap_or_else(|_| panic!("{}{}", r.stdout, r.stderr));
+    assert_eq!(got["files"]["ci.yml"][1].as_str().unwrap(), ci.replace("v10.3.3", "v10.4.0"));
+    // "each" goes with find only
+    t.write("pw-facts.json", &dumps(&json!([{"name": "x", "type": "List String", "places": [{"at": "ci.yml", "read": {"find_all": "@v([0-9.]+)", "each": true}}, "doc.md"]}])));
+    assert!(pw_args(&["check", "--repo", &t.s()]).stderr.contains("\"each\" goes with find"));
+}

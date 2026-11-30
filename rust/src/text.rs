@@ -34,7 +34,36 @@ pub fn write_pattern(rd: &Value, text: &str, term: &str) -> R<String> {
     if s(rd, "language") != "pattern" || rd.get("find").and_then(Value::as_str).is_none() || rd.get("rewrite").map_or(false, |r| !r.is_null()) {
         return Err("only a single value read by `find`, without `rewrite`, can be written back".into());
     }
-    let steps: Vec<&str> = rd.get("within").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).chain([s(rd, "find")]).collect();
+    let within: Vec<&str> = rd.get("within").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    if rd.get("each").and_then(Value::as_bool).unwrap_or(false) {
+        // every match states the value: each is written
+        let (mut start, mut piece) = (0usize, text.to_string());
+        for step in &within {
+            let found: Vec<_> = rx(step)?.captures_iter(&piece).collect();
+            if found.len() != 1 {
+                return Err(format!("`within` matches {} times here; it has to match exactly once", found.len()));
+            }
+            let g = found[0].get(1).ok_or("the pattern's group took no part in the match")?;
+            let (a, b) = (g.start(), g.end());
+            start += a;
+            piece = piece[a..b].to_string();
+        }
+        let spelled = spell(s(rd, "as"), term)?;
+        let spans: Vec<(usize, usize)> = rx(s(rd, "find"))?.captures_iter(&piece).filter_map(|c| c.get(1)).map(|g| (start + g.start(), start + g.end())).collect();
+        if spans.is_empty() {
+            return Err("the pattern matches nothing here".into());
+        }
+        let mut new = text.to_string();
+        for (a, b) in spans.iter().rev() {
+            new.replace_range(*a..*b, &spelled);
+        }
+        let back = read_pattern(rd, &new).map_err(|e| format!("after writing, the place can no longer be read: {}", e))?;
+        if serde_json::from_str::<Value>(&back).ok() != serde_json::from_str::<Value>(term).ok() {
+            return Err(format!("after writing, the place reads as {}, not {}", back, term));
+        }
+        return Ok(new);
+    }
+    let steps: Vec<&str> = within.iter().copied().chain([s(rd, "find")]).collect();
     let (mut start, mut piece) = (0usize, text.to_string());
     for step in steps {
         let found: Vec<_> = rx(step)?.captures_iter(&piece).collect();

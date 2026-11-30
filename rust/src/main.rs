@@ -714,6 +714,7 @@ version, a limit, a list of names) and the places that state it:
 
 Ways of reading ("read"):
   {"find": "PORT = (\d+)", "as": "nat"}     a regular expression with one group, matching exactly once
+                                            ("each": true: matching at every place the file states it, all the same)
   {"find_all": "`(\w+)`", "sort": true}     every match, as a list; "within": "...(...)..." narrows where to look
   {"python": "value" | "strings" | "keys" | "names"}   a literal, its strings, a dict's keys, the functions defined
   {"data": "package.version"}               a dotted path into a TOML, JSON or YAML file ("keys": true for the keys)
