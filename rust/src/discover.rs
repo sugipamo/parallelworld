@@ -285,6 +285,46 @@ fn write_json(path: &Path, v: &Value) -> R<()> {
 // ---- screening a reported place ----------------------------------------------------------------
 
 /// The text a place names. Unlike `locate`, a part that cannot be found is an error.
+/// A long Markdown or reStructuredText file named whole is named by the smallest section that
+/// holds the quote instead: a reader of the place is shown what is named. The place as given,
+/// where no one section can be told.
+fn narrow(at: &str, quote: &str, repo: &Path) -> String {
+    if at.contains("::") || quote.trim().is_empty() || !(at.ends_with(".md") || at.ends_with(".markdown") || at.ends_with(".rst")) {
+        return at.to_string();
+    }
+    let Ok(text) = std::fs::read_to_string(repo.join(at)) else { return at.to_string() };
+    if text.chars().count() <= LONG_WHOLE {
+        return at.to_string();
+    }
+    let titles: Vec<String> = if at.ends_with(".rst") {
+        rst_headings(&text).into_iter().map(|h| h.1).collect()
+    } else {
+        regex::Regex::new(r"(?m)^#+\s+(.*?)\s*#*\s*$").unwrap().captures_iter(&text).map(|c| c[1].to_string()).collect()
+    };
+    let q = norm(quote);
+    let mut best: Option<(usize, String)> = None;
+    for title in titles {
+        if titles_count(&text, &title, at) != 1 {
+            continue;                                   // (a title that is there twice cannot name one section)
+        }
+        let section = if at.ends_with(".rst") { rst_section(&text, &title) } else { md_section(&text, &title) };
+        if let Some(sec) = section.filter(|s| norm(s).contains(&q)) {
+            if best.as_ref().map_or(true, |(n, _)| sec.len() < *n) {
+                best = Some((sec.len(), title));
+            }
+        }
+    }
+    best.map_or(at.to_string(), |(_, title)| format!("{}::{}", at, title))
+}
+
+fn titles_count(text: &str, title: &str, at: &str) -> usize {
+    if at.ends_with(".rst") {
+        rst_headings(text).iter().filter(|h| h.1 == title).count()
+    } else {
+        regex::Regex::new(r"(?m)^#+\s+(.*?)\s*#*\s*$").unwrap().captures_iter(text).filter(|c| c[1].trim() == title).count()
+    }
+}
+
 fn part(at: &str, repo: &Path) -> R<String> {
     let (path, part) = at.split_once("::").unwrap_or((at, ""));
     if path.starts_with('/') || path.split('/').any(|c| c == "..") || path.split('/').next() == Some(".git") || OWN.contains(&path) {
@@ -810,7 +850,7 @@ pub fn call_find(name: &str, args: &Value) -> Value {
         }
         "add_place" => {
             let Some(f) = facts.get(&fact) else { return unknown(facts) };
-            let at = arg("at");
+            let at = narrow(&arg("at"), &arg("quote"), repo);
             if places_of(f).contains(&at) {
                 return error(format!("{} is already listed for this fact", at));
             }
@@ -831,7 +871,7 @@ pub fn call_find(name: &str, args: &Value) -> Value {
         }
         "replace_place" => {
             let Some(f) = facts.get(&fact) else { return unknown(facts) };
-            let (old, at) = (arg("old"), arg("at"));
+            let (old, at) = (arg("old"), narrow(&arg("at"), &arg("quote"), repo));
             let listed = list(f, "places");
             let Some(was) = listed.iter().find(|p| at_of(p) == old) else {
                 let mut ats: Vec<String> = listed.iter().map(at_of).collect();
@@ -887,7 +927,8 @@ pub fn call_find(name: &str, args: &Value) -> Value {
                     if truthy(p.get("some")) && !typ.starts_with("List ") {
                         return Err("only a list can be stated in part".into());
                     }
-                    let mut place = screen(repo, &typ, s(&p, "at"), &p["value"], s(&p, "quote"), &How::of(&p))?;
+                    let at = narrow(s(&p, "at"), s(&p, "quote"), repo);
+                    let mut place = screen(repo, &typ, &at, &p["value"], s(&p, "quote"), &How::of(&p))?;
                     place["some"] = json!(truthy(p.get("some")));
                     Ok(place)
                 };

@@ -203,20 +203,24 @@ fn test_what_the_searching_agent_can_report() {
 
 #[test]
 fn test_a_long_file_is_named_by_its_part() {
-    // A long Markdown or reStructuredText file is not proposed whole (every reader would be shown
-    // all of it): the agent is told to name the section, and an .rst section can be named.
+    // A long Markdown or reStructuredText file is not taken whole (every reader would be shown all
+    // of it): the section that holds the quote is taken instead; where there is none, the agent is
+    // told to name the part. An .rst section can be named.
     let t = Tmp::new();
     let filler: String = (0..30).map(|i| format!("Section {}\n----------\n\n{}\n\n", i, "Some words about it. ".repeat(40))).collect();
     t.write("how-to.rst", &format!("How to\n======\n\n{}Polling\n-------\n\nThe lock polls every 0.05 seconds.\n\n", filler));
     t.write("told.json", &dumps(&json!([{"name": "poll", "type": "String", "places": ["a.md"]}])));
     t.write("a.md", "Polls every 0.05 seconds.\n");
+    t.write("long.md", &format!("{}Polls every 0.05 seconds, all told.\n", "Some words about it. ".repeat(1200)));
     let (_, said) = find_session(&env(&[("PW_WORKDIR", &t.s()), ("PW_OUT", &t.j("out.jsonl")), ("PW_DISCOVER_FACTS", &t.j("told.json"))]), &[
-        ("add_place", json!({"fact": "poll", "at": "how-to.rst", "value": "0.05", "quote": "The lock polls every 0.05 seconds."})),
+        ("add_place", json!({"fact": "poll", "at": "how-to.rst", "value": "\"0.05\"", "quote": "The lock polls every 0.05 seconds."})),
         ("add_place", json!({"fact": "poll", "at": "how-to.rst::Nope", "value": "0.05", "quote": "The lock polls every 0.05 seconds."})),
-        ("add_place", json!({"fact": "poll", "at": "how-to.rst::Polling", "value": "\"0.05\"", "quote": "The lock polls every 0.05 seconds."}))]);
-    assert!(st(&said[0], "error").contains("too long to be shown whole") && st(&said[0], "error").contains("how-to.rst::PART"));
+        ("add_place", json!({"fact": "poll", "at": "how-to.rst::Polling", "value": "\"0.05\"", "quote": "The lock polls every 0.05 seconds."})),
+        ("add_place", json!({"fact": "poll", "at": "long.md", "value": "\"0.05\"", "quote": "Polls every 0.05 seconds, all told."}))]);
+    assert_eq!(said[0], json!({"kept": "how-to.rst::Polling"}));            // named whole: the section that holds the quote is taken
     assert!(st(&said[1], "error").contains("has no heading 'Nope'; its headings are ['How to', 'Section 0'"));
-    assert_eq!(said[2], json!({"kept": "how-to.rst::Polling"}));
+    assert!(st(&said[2], "error").contains("already listed"));
+    assert!(st(&said[3], "error").contains("too long to be shown whole") && st(&said[3], "error").contains("long.md::PART"));   // no section to take
 }
 
 // ---- whole runs, with a stand-in for claude --------------------------------------------------------
