@@ -1375,7 +1375,7 @@ fn by_value(repo: &Path, facts: &[Value], held: &HashMap<String, Value>) -> Vec<
 }
 
 /// The proposed places, by fact, each with what became of it.
-fn show_verdicts(base: &[Value], added: &[(String, Value)], verdicts: &[Verdict], was: &HashMap<(String, String), String>) {
+fn show_verdicts(base: &[Value], added: &[(String, Value)], verdicts: &[Verdict], was: &HashMap<(String, String), String>, proposals: &[Value]) {
     let by: HashMap<(&str, &str), &Verdict> = verdicts.iter().map(|v| ((v.fact.as_str(), v.at.as_str()), v)).collect();
     let declared: HashSet<&str> = base.iter().map(|f| s(f, "name")).collect();
     let mut names: Vec<&str> = vec![];
@@ -1386,7 +1386,16 @@ fn show_verdicts(base: &[Value], added: &[(String, Value)], verdicts: &[Verdict]
     }
     for name in names {
         let places: Vec<&Value> = added.iter().filter(|(n, _)| n == name).map(|(_, p)| p).collect();
-        println!("\n{}: {}", if declared.contains(name) { "place(s) of" } else { "new fact" }, name);
+        if declared.contains(name) {
+            println!("\nplace(s) of: {}", name);
+        } else {
+            // what the fact is: what is taken, and what its readers are told (#29)
+            let def = proposals.iter().filter_map(|p| p.get("new")).find(|n| s(n, "name") == name);
+            println!("\nnew fact: {}{}", name, def.map(|n| format!("  ({})", s(n, "type"))).unwrap_or_default());
+            if let Some(gloss) = def.map(|n| s(n, "gloss")).filter(|g| !g.is_empty()) {
+                println!("   {}", gloss);
+            }
+        }
         for p in &places {
             let v = by[&(name, s(p, "at"))];
             let mark = if v.kept { "keep" } else if v.answered { "drop" } else { "????" };
@@ -1647,7 +1656,7 @@ pub fn command(args: &[String]) -> R<i32> {
         } else {
             let (fin1, verdicts, runs) = confirm(repo, lean_dir, &facts, &proposals, &o.second, budget, &record)?;
             fin = fin1;
-            show_verdicts(&facts, &added, &verdicts, &was);
+            show_verdicts(&facts, &added, &verdicts, &was, &proposals);
             let unanswered = verdicts.iter().filter(|v| !v.answered).count();
             kept = verdicts.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
             failed = failed || unanswered > 0 || runs.iter().any(|r| r.error.is_some());
@@ -1672,7 +1681,7 @@ pub fn command(args: &[String]) -> R<i32> {
                     println!("   no further place of {} proposed", fresh.join(", "));
                 } else {
                     let (fin2, verdicts2, runs2) = confirm(repo, lean_dir, &fin, &more, &o.second, budget, &record)?;
-                    show_verdicts(&fin, &added2, &verdicts2, &HashMap::new());
+                    show_verdicts(&fin, &added2, &verdicts2, &HashMap::new(), &[]);
                     let unanswered = verdicts2.iter().filter(|v| !v.answered).count();
                     let kept2: Vec<(String, String)> = verdicts2.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
                     failed = failed || unanswered > 0 || runs2.iter().any(|r| r.error.is_some());
@@ -1696,7 +1705,7 @@ pub fn command(args: &[String]) -> R<i32> {
                 println!("\nthe documentation writes the value of a fact in {} part(s) not declared as its places: a blind reader ({}) says whether each states it (--no-values leaves this out)",
                          added3.len(), o.second);
                 let (fin3, verdicts3, runs3) = confirm(repo, lean_dir, &fin, &cands, &o.second, budget, &record)?;
-                show_verdicts(&fin, &added3, &verdicts3, &HashMap::new());
+                show_verdicts(&fin, &added3, &verdicts3, &HashMap::new(), &[]);
                 let unanswered = verdicts3.iter().filter(|v| !v.answered).count();
                 let kept3: Vec<(String, String)> = verdicts3.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
                 failed = failed || unanswered > 0 || runs3.iter().any(|r| r.error.is_some());

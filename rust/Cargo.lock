@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "pw"
-version = "0.19.15"
+version = "0.19.16"
 dependencies = [
  "proc-macro2",
  "quote",

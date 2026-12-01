@@ -487,10 +487,10 @@ fn test_what_a_blind_reader_confirms_is_merged_into_the_declaration() {
     let replies: Vec<Value> = sessions.iter().map(|s| getn(s, "replies")).collect();
     assert!(sessions.iter().all(|s| s.get("replies").and_then(Value::as_array).map_or(true, |rs| rs.iter().all(|x| x.get("error").is_none()))), "{:?}", replies);
     assert!(out.contains("   drop other.md::Budget  says 14\n        The budget is 14 dollars.\n        a blind reader says the place does not state this: it is about the budget\n"));
-    assert!(out.contains("\nnew fact: names\n   keep app.py::NAMES  says [\"a\", \"b\"]  (computed)\n") && out.contains("   keep notes.md  lists in part [\"a\"]\n"));
+    assert!(out.contains("\nnew fact: names  (List String)\n   the names, sorted\n   keep app.py::NAMES  says [\"a\", \"b\"]  (computed)\n") && out.contains("   keep notes.md  lists in part [\"a\"]\n"));
     // the reader declines one place of a new thing: what is left of it is one place, which is not declared
     assert!(out.contains("   drop app.py::run  says 900  (computed)\n") && out.contains("; but what was kept of this thing is one place, or only places that state it in part"));
-    assert!(out.contains("\nnew fact: threshold\n") && out.split("new fact: threshold").nth(1).unwrap().matches("the kept places do not state the same value").count() == 1);
+    assert!(out.contains("\nnew fact: threshold  (Nat)\n   the threshold, in thousandths\n") && out.split("new fact: threshold").nth(1).unwrap().matches("the kept places do not state the same value").count() == 1);
     assert!(out.contains("6 of 9 proposed place(s) kept, 3 dropped, 0 not checked") && r.code == 0, "{}", out);
     let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
     assert_eq!(written, json!([
