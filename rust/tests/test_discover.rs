@@ -425,7 +425,7 @@ fn test_a_declared_place_that_cannot_be_read_is_said_and_can_be_repaired() {
     write(&repo.join("pw-facts.json"), &dumps(&facts));
     write(&repo.join("pw-log.jsonl"), &record);
     let (r, _) = w.run(fix, &["--only", "repair", "--apply"]);
-    assert!(r.stdout.contains("written to pw-facts.json; their blind readings are in the record. Then: pw maintain") && r.code == 0);
+    assert!(r.stdout.contains("written to pw-facts.json; their blind readings are in the record.\nThen: pw check --record (no reader is called") && r.code == 0);
     assert_eq!(read(&repo.join("pw-facts.json")), expected);
     assert_eq!(proposed_readings(&repo), both);
     let check = pw_args(&["check", "--repo", &rs, "--unconfirmed", "warn"]);
@@ -628,4 +628,22 @@ fn test_where_the_documentation_writes_a_value_is_found_by_the_value() {
     let places: Vec<Value> = written[0]["places"].as_array().unwrap().clone();
     assert_eq!(places.len(), 3);
     assert_eq!(places[2], json!("docs/how-to.rst"));
+}
+
+#[test]
+fn test_a_value_read_in_thousandths_is_looked_for_as_it_is_written() {
+    // A fact its places read in thousandths holds 0.05 as 50: what the documentation writes is 0.05.
+    let w = Runs::new();
+    let facts = json!([{"name": "default poll interval", "type": "Nat", "gloss": "seconds between attempts to take a lock, in thousandths",
+                        "places": [{"at": "app.py::POLL", "read": {"python": "value", "as": "permille"}},
+                                   {"at": "config.json", "read": {"data": "poll", "as": "permille"}}]}]);
+    let repo = w.files(Some(facts), &[("app.py", "POLL = 0.05\n"), ("config.json", "{\"poll\": 0.05}\n"),
+                                      ("docs/how-to.rst", "Polling\n=======\n\nBy default it waits 0.05 seconds between attempts.\nIt never waits 50 seconds.\n")]);
+    let plan = json!({"further": {"lines": [{"started": true}, {"finished": "default poll interval"}]},
+                      "read": {"docs/how-to.rst": {"object": "50", "quote": "By default it waits 0.05 seconds between attempts."}}});
+    let (r, _) = w.run(plan, &["--no-controls", "--apply"]);
+    assert!(r.stdout.contains("   keep docs/how-to.rst  says \"0.05\"\n        By default it waits 0.05 seconds between attempts.\n"), "{}{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("1 of 1 place(s) found by value kept") && r.code == 0);
+    let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
+    assert_eq!(written[0]["places"][2], json!("docs/how-to.rst"));
 }

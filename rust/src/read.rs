@@ -27,7 +27,9 @@ pub fn rst_headings(text: &str) -> Vec<(usize, String, usize)> {
         let (title, under) = (lines[i].trim_end(), lines[i + 1]);
         let fits = |_: char| under.trim_end().chars().count() >= title.chars().count();
         match adorn(under) {
-            Some(c) if !title.is_empty() && !title.starts_with(char::is_whitespace) && adorn(title).is_none() && fits(c) => {
+            // (a title under an overline may be inset: " Title " between two lines of stars)
+            Some(c) if !title.trim().is_empty() && adorn(title.trim()).is_none() && fits(c)
+                && (!title.starts_with(char::is_whitespace) || (i > 0 && adorn(lines[i - 1]) == Some(c))) => {
                 let over = i > 0 && adorn(lines[i - 1]) == Some(c);
                 let style = (c, over);
                 let level = styles.iter().position(|s| *s == style).unwrap_or_else(|| { styles.push(style); styles.len() - 1 });
@@ -737,5 +739,9 @@ mod rst {
         assert_eq!(rst_section(doc, "Usage").unwrap(), "Usage\n=====\n\nUse it.\n\nOptions\n-------\n\n``poll_interval`` defaults to 0.05.\n\nTuning\n------\n\nFaster.\n\n");
         assert!(rst_section(doc, "FAQ").unwrap().ends_with("None yet.\n") && rst_section(doc, "Nope").is_none());
         assert!(rst_headings("a\n--\n").is_empty() == false && rst_headings("long title\n--\n").is_empty());   // (an underline shorter than the title is not one)
+        // a title between an overline and an underline may be inset (filelock's docs); without an overline it may not
+        let inset = "*******************\n Control polling \n*******************\n\nIt waits 0.05 seconds.\n\n   indented\n-------------\n";
+        assert_eq!(rst_headings(inset).into_iter().map(|h| h.1).collect::<Vec<_>>(), ["Control polling"]);
+        assert!(rst_section(inset, "Control polling").unwrap().contains("It waits 0.05 seconds."));
     }
 }

@@ -1316,11 +1316,22 @@ fn doc_files(repo: &Path) -> Vec<(String, String)> {
 
 /// The value a fact holds as, as it would be written in prose, where it is distinctive enough to
 /// look for: a single value (not a list) of three characters or more, or with a decimal point.
-fn written_value(term: &str) -> Option<String> {
+/// A number its places read in thousandths (0.05 read as 50) is written as the places write it.
+fn written_forms(term: &str, permille: bool) -> Vec<String> {
     let t = term.trim();
-    let v = if t.starts_with('"') { serde_json::from_str::<String>(t).ok()? } else if t.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-') { t.to_string() } else { return None };
-    let v = v.trim().to_string();
-    (v.chars().count() >= 3 || (v.contains('.') && v.chars().any(|c| c.is_ascii_digit()))).then_some(v).filter(|v| !v.contains('\n'))
+    let v = if t.starts_with('"') {
+        match serde_json::from_str::<String>(t) { Ok(v) => v.trim().to_string(), Err(_) => return vec![] }
+    } else if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-') {
+        t.to_string()
+    } else {
+        return vec![];
+    };
+    let form = match v.parse::<u64>() {
+        Ok(n) if permille => format!("{}.{}", n / 1000, if n % 1000 == 0 { "0".to_string() } else { format!("{:03}", n % 1000).trim_end_matches('0').to_string() }),
+        _ => v,
+    };
+    let distinctive = form.chars().count() >= 3 || (form.contains('.') && form.chars().any(|c| c.is_ascii_digit()));
+    if distinctive && !form.contains('\n') { vec![form] } else { vec![] }
 }
 
 /// The lines of `text` that have `value` as a word of their own: not inside a longer word or number.
@@ -1349,7 +1360,8 @@ fn by_value(repo: &Path, facts: &[Value], held: &HashMap<String, Value>) -> Vec<
     let mut out: Vec<Value> = vec![];
     for f in facts {
         let name = s(f, "name");
-        let Some(value) = held.get(name).and_then(|d| d.get("value")).and_then(Value::as_str).and_then(written_value) else { continue };
+        let permille = list(f, "places").iter().any(|p| p["read"]["as"] == "permille");
+        let Some(value) = held.get(name).and_then(|d| d.get("value")).and_then(Value::as_str).and_then(|t| written_forms(t, permille).pop()) else { continue };
         let known = places_of(f);
         let mut mine: Vec<String> = vec![];
         for (path, text) in &docs {
@@ -1489,7 +1501,7 @@ fn write_last(repo: &Path, lean_dir: &Path) -> R<i32> {
     for k in list(&last, "kept") {
         println!("kept: {} at {}", k[0].as_str().unwrap_or(""), k[1].as_str().unwrap_or(""));
     }
-    println!("written to {} as that run showed it, with its {} blind reading(s) in the record; nothing was searched again. Then: pw maintain", FACTS, readings.len());
+    println!("written to {} as that run showed it, with its {} blind reading(s) in the record; nothing was searched again.\nThen: pw check --record (no reader is called: it records how the places are computed to read), and commit {} with {}", FACTS, readings.len(), FACTS, LOG);
     Ok(0)
 }
 
@@ -1721,7 +1733,7 @@ pub fn command(args: &[String]) -> R<i32> {
             let judge = Judge { always: false, gate: Gate::new(lean_dir.clone()) };
             kernel::premises(&declared, &judge, FACTS)?;
             kernel::with_record(&record, "discover", |st| { kernel::sync(st, &declared, FACTS); Ok(()) })?;
-            println!("written to {}; their blind readings are in the record. Then: pw maintain", FACTS);
+            println!("written to {}; their blind readings are in the record.\nThen: pw check --record (no reader is called: it records how the places are computed to read), and commit {} with {}", FACTS, FACTS, LOG);
         } else if !apply && !kept.is_empty() {
             keep_last(repo, &path, &fin, &kept, &record)?;
             println!("nothing was written. To write the kept places as shown, without searching again: pw discover --apply-last");

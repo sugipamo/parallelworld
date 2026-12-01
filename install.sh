@@ -2,7 +2,7 @@
 # Install the pw executable (parallelworld), for Linux x86_64:
 #
 #     curl -fsSL https://raw.githubusercontent.com/sugipamo/parallelworld/main/install.sh | sh
-#     curl -fsSL https://raw.githubusercontent.com/sugipamo/parallelworld/main/install.sh | sh -s -- v0.19.16
+#     curl -fsSL https://raw.githubusercontent.com/sugipamo/parallelworld/main/install.sh | sh -s -- v0.19.17
 #
 # It takes the latest published release (or the one named), checks the download against the
 # SHA-256 that release names, and puts it at ~/.local/bin/pw (PW_INSTALL_DIR to put it elsewhere).
