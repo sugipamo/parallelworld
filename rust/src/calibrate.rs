@@ -298,14 +298,16 @@ fn trials(sources: &[Source], per_place: usize, rng: &mut Rng, n_decoys: usize, 
                 }
             }
             Some(value) => {
-                let mut made = mutants(&src.text, value, rng, per_place);
+                // a fact that is the highest, oldest... of something: changing one value need not change it
+                // (22 replaced by 27 in "26, 22" makes the oldest 26), so the answer a change plants is not known
+                let extreme = ["highest", "lowest", "oldest", "newest", "latest", "earliest", "minimum", "maximum", "smallest", "largest", "first", "last"]
+                    .iter().any(|w| src.asked.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+                let mut made = if extreme { vec![] } else { mutants(&src.text, value, rng, per_place) };
                 made.push(("unchanged".into(), src.text.clone(), value.clone()));
                 for (kind, changed, planted) in made {
                     out.push(trial(&src.fact, &src.asked, &src.typ, &src.place, &kind, changed, planted, value.clone(), &src.fact));
                 }
-                // (a fact that is the highest, oldest... of something is not said twice by a line with another value)
-                let extreme = ["highest", "lowest", "oldest", "newest", "latest", "earliest", "minimum", "maximum", "smallest", "largest", "first", "last"]
-                    .iter().any(|w| src.asked.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+                // (nor is it said twice by a line with another value)
                 for (changed, other) in doubled(&src.text, Some(value), rng, if extreme { 0 } else { twice }, None) {
                     let mut t = trial(&src.fact, &src.asked, &src.typ, &src.place, "said twice", changed, Value::Null, value.clone(), &src.fact);
                     t.insert("other".into(), json!(other));
