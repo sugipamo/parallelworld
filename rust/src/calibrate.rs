@@ -124,6 +124,14 @@ fn fresh(like: &Value, text: &str, rng: &mut Rng) -> R<Value> {
     Err("no fresh value found".into())
 }
 
+/// Whether a value replaced as a word is still written in the text in another form: inside
+/// another word, in another case ("3.15" in "3.15t", "rgb" in "bgRgb"). A reader who reads that form
+/// reads the old value rightly, and the planted answer would be wrong. (Short values, "s", are in
+/// too many words to tell.)
+fn still_there(changed: &str, old: &str) -> bool {
+    old.chars().count() >= 3 && changed.to_lowercase().contains(&old.to_lowercase())
+}
+
 /// Up to n changed versions of `text`, each with the value it now states: (kind, text, planted).
 fn mutants(text: &str, value: &Value, rng: &mut Rng, n: usize) -> Vec<(String, String, Value)> {
     let mut out = vec![];
@@ -151,7 +159,11 @@ fn mutants(text: &str, value: &Value, rng: &mut Rng, n: usize) -> Vec<(String, S
                     other => other.clone(),
                 }).collect();
                 renamed.sort_by_key(token);
-                out.push(("entry renamed".into(), replace_whole(text, &te, &token(&new)), json!(renamed)));
+                let changed = replace_whole(text, &te, &token(&new));
+                if still_there(&changed, &te) {
+                    continue;
+                }
+                out.push(("entry renamed".into(), changed, json!(renamed)));
             }
         }
         return out;
@@ -172,7 +184,11 @@ fn mutants(text: &str, value: &Value, rng: &mut Rng, n: usize) -> Vec<(String, S
             break;
         }
         seen.push(new.clone());
-        out.push(("value replaced".into(), replace_whole(text, &tv, &token(&new)), new));
+        let changed = replace_whole(text, &tv, &token(&new));
+        if still_there(&changed, &tv) {
+            break;
+        }
+        out.push(("value replaced".into(), changed, new));
     }
     out
 }
@@ -287,7 +303,10 @@ fn trials(sources: &[Source], per_place: usize, rng: &mut Rng, n_decoys: usize, 
                 for (kind, changed, planted) in made {
                     out.push(trial(&src.fact, &src.asked, &src.typ, &src.place, &kind, changed, planted, value.clone(), &src.fact));
                 }
-                for (changed, other) in doubled(&src.text, Some(value), rng, twice, None) {
+                // (a fact that is the highest, oldest... of something is not said twice by a line with another value)
+                let extreme = ["highest", "lowest", "oldest", "newest", "latest", "earliest", "minimum", "maximum", "smallest", "largest", "first", "last"]
+                    .iter().any(|w| src.asked.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+                for (changed, other) in doubled(&src.text, Some(value), rng, if extreme { 0 } else { twice }, None) {
                     let mut t = trial(&src.fact, &src.asked, &src.typ, &src.place, "said twice", changed, Value::Null, value.clone(), &src.fact);
                     t.insert("other".into(), json!(other));
                     out.push(t);
@@ -473,7 +492,7 @@ pub fn calibrate(o: &CalOpts) -> R<i32> {
     let count = |todo: &[Map<String, Value>], g: &str| todo.iter().filter(|t| group(&kind(t)) == g).count();
     let mut used = if o.passages == "bundled" { "bundled" } else { "repo" };
     if o.passages == "bundled" {
-        todo = trials(&bundled(), o.per_place.max(2), &mut rng, o.decoys.max(ENOUGH + 3), o.twice.max(2));
+        todo = trials(&bundled(), o.per_place.max(2), &mut rng, o.decoys.max(ENOUGH + 3), o.twice.max(3));
     } else if o.passages == "auto" {
         let short: Vec<(&str, usize)> = [("planted", "planted change(s)"), ("decoy", "decoy(s)"), ("said twice", "passage(s) saying two things")].iter()
             .filter_map(|(g, _)| (count(&todo, g) < ENOUGH).then(|| (*g, ENOUGH - count(&todo, g)))).collect();
@@ -482,7 +501,7 @@ pub fn calibrate(o: &CalOpts) -> R<i32> {
             println!("this repository gives {}, fewer than the {} of each a reader needs to meet the bar: the passages that come with this tool make up the rest",
                      said.join(", "), ENOUGH);
             used = "repo and bundled";
-            let extra = trials(&bundled(), 2, &mut Rng::new(o.seed), ENOUGH + 3, 2);
+            let extra = trials(&bundled(), 2, &mut Rng::new(o.seed), ENOUGH + 3, 3);
             for (g, need) in &short {
                 let mut add: Vec<Map<String, Value>> = extra.iter().filter(|t| group(&kind(t)) == *g).take(*need).cloned().collect();
                 if *g == "planted" {          // with the unchanged control of each passage planted in
@@ -651,12 +670,12 @@ mod tests {
     fn planted_changes_have_known_answers() {
         for seed in 0..20 {
             let mut rng = Rng::new(seed);
-            let text = "## Model\n\nThe default class is `pqd`; `pqd` is positive dependence. Not `pqdx`.\nAt most 14 atoms, range 0-15, 114 in total.\n";
+            let text = "## Model\n\nThe default class is `pqd`; `pqd` is positive dependence. Not `pdq`.\nAt most 14 atoms, range 0-15, 114 in total.\n";
             let made = mutants(text, &json!("pqd"), &mut rng, 3);
             assert!(!made.is_empty() && made.len() <= 3 && made.iter().all(|(k, _, _)| k == "value replaced"));
             for (_, changed, planted) in &made {
                 let p = planted.as_str().unwrap();
-                assert!(p != "pqd" && changed.matches(&format!("`{}`", p)).count() == 2 && changed.contains("`pqdx`") && !changed.contains("`pqd`"));
+                assert!(p != "pqd" && changed.matches(&format!("`{}`", p)).count() == 2 && changed.contains("`pdq`") && !changed.contains("`pqd`"));
             }
             let made = mutants(text, &json!(14), &mut rng, 1);
             let (_, changed, planted) = &made[0];
@@ -683,6 +702,9 @@ mod tests {
             for e in ["h", "min", "ms", "ns"] { assert!(!has(&changed, e) || planted.as_array().unwrap().contains(&json!(e)), "{} still has {}", changed, e); }
         }
         // a number on two lines (a level in a table, and the highest level) is not replaced in both
+        // a value still written in another form after the change (3.15t, bgRgb) makes no trial: a reader reading it would be right
+        assert!(mutants("Tested on 3.15 and 3.15t.\n", &json!("3.15"), &mut Rng::new(0), 2).is_empty());
+        assert!(mutants("`rgb`, `hex` and `bgRgb`.\n", &json!(["hex", "rgb"]), &mut Rng::new(0), 2).iter().all(|(_, c, _)| !c.contains("bgRgb") || c.contains("`rgb`")));
         let table = "| `2` | 256 colors |\n| `3` | Truecolor |\n\nAn integer from 0 to 3.\n";
         assert!(mutants(table, &json!(3), &mut Rng::new(0), 3).is_empty() && !mutants("An integer from 0 to 3.\n", &json!(3), &mut Rng::new(0), 1).is_empty());
         assert!(same(&json!(["b", "a"]), &json!(["a", "b"])) && !same(&json!(["a"]), &json!(["a", "b"])) && same(&json!(14), &json!(14)) && !same(&json!("14"), &json!(14)));
@@ -711,7 +733,7 @@ mod enough {
     /// The passages that come with this tool can make up every kind of trial a repository is short of.
     #[test]
     fn the_bundled_passages_give_enough_of_each_kind() {
-        let todo = trials(&bundled(), 2, &mut Rng::new(0), ENOUGH + 3, 2);
+        let todo = trials(&bundled(), 2, &mut Rng::new(0), ENOUGH + 3, 3);
         let n = |k: &str| todo.iter().filter(|t| t["kind"] == k).count();
         let planted = todo.iter().filter(|t| !["unchanged", "decoy", "said twice"].contains(&t["kind"].as_str().unwrap())).count();
         println!("planted {} decoys {} twice {}", planted, n("decoy"), n("said twice"));
