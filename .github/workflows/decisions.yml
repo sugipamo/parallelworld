@@ -39,6 +39,12 @@ jobs:
           cargo build --release --locked --manifest-path rust/Cargo.toml
           cargo test --release --locked --manifest-path rust/Cargo.toml
 
+      # A version is published once: a change to what is compiled into the executable needs a new one.
+      # Said on every branch, before a push to main would fail to release.
+      - name: The version is raised where the executable changed
+        if: always()
+        run: ci/version-bumped.sh
+
       - name: What a person still has to confirm
         if: always()
         run: rust/target/release/pw confirm | tee -a "$GITHUB_STEP_SUMMARY"
