@@ -573,3 +573,23 @@ fn test_a_pattern_that_reads_by_position_or_layout_is_refused() {
     t.write(".github/workflows/facts.yml", "      - uses: actions/checkout@abc # v7.0.1\n");
     assert!(refused(&repo, "String", ".github/workflows/facts.yml", json!("7.0.1"), "# v7.0.1", json!({"find": "# v([0-9.]+)"})).contains("not a file of the project"));
 }
+
+/// A gloss is a specification's sentence: a name only the code knows (one the documentation never
+/// mentions) is refused; a name the documentation tells its users (an environment variable) is not.
+#[test]
+fn test_a_gloss_says_the_rule_not_where_the_code_keeps_it() {
+    let t = Tmp::new();
+    t.write("README.md", "Set FORCE_COLOR to choose the level.\n");
+    t.write("a.rs", "const TIME_UNITS: [&str; 2] = [\"ns\", \"s\"];\n");
+    t.write("doc.md", "Units: `ns`, `s`.\n");
+    let told = t.join("told.json");
+    write(&told, "[]");
+    let place = |at: &str, quote: &str| json!({"at": at, "value": ["ns", "s"], "quote": quote});
+    let fact = |gloss: &str| ("new_fact", json!({"name": "units", "type": "List String", "gloss": gloss,
+        "places": [place("a.rs", "const TIME_UNITS: [&str; 2] = [\"ns\", \"s\"];"), place("doc.md", "Units: `ns`, `s`.")]}));
+    let (_, said) = find_session(&env(&[("PW_WORKDIR", &t.s()), ("PW_OUT", &t.j("out.jsonl")), ("PW_DISCOVER_FACTS", &told.display().to_string())]),
+        &[fact("the entries of TIME_UNITS"), fact("the units a time may be given in, set by FORCE_COLOR"), fact("the units a time may be given in")]);
+    assert!(said[0]["error"].as_str().unwrap().contains("it names TIME_UNITS, which only the code knows"), "{}", said[0]);
+    assert!(said[1].get("kept").is_some() && said[2].get("error").is_some(), "{:?}", said);       // (the third is declared already)
+}
+

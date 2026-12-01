@@ -145,7 +145,10 @@ What to report for a place
   file) and not its shape alone (lowercase words with an underscore). A pattern that reads by
   position or shape still reads today, and misreads without a word when a line is added there.
   Where the thing is a list, read it from the list that defines it (an array, an enum, a table)
-  rather than from prose about it, and give the list's own place where there is one.
+  rather than from prose about it, and give the list's own place where there is one. Do not cut
+  a list out of a longer one by the entries that happen to stand before and after it (`within`
+  from one member to another): the code's layout is not the rule. Where the code does not write
+  the list as a thing of its own, leave the pattern out and let a reader read the place.
 
 Each report is checked against the file, and you are told what is wrong: fix it and report again.
 Ignore pw-facts.json, pw-log.jsonl, pw-calibration.json, .github/workflows/facts.yml (this tool's own
@@ -189,26 +192,41 @@ Declared:
 "#;
 
 const NEW: &str = r#"
-Task. Find things this project states in two or more places and has not declared yet, and report
-each with `new_fact(name, type, gloss, places)`. Where to look: defaults, limits and thresholds
-that documentation describes and code sets; versions pinned in more than one configuration file;
-lists (of commands, options, names, states) that documentation enumerates and code defines;
-constants copied between files. Report a thing even if its places do not agree right now: that is
-exactly what the project wants to hear about. Prefer things whose places could really drift
-apart and would mislead someone if they did; leave out anything stated only once.
+Task. Find the rules this project lays down in two or more places and has not declared yet, and
+report each with `new_fact(name, type, gloss, places)`. A rule is something a user of the project,
+or someone changing it, has to be able to rely on: a default, a limit, a version, the set of
+commands or options or names it accepts, a name that two programs have to agree on.
 
-  name   a short name for the thing
+Work as one writes a specification from a project, not as one copies its code:
+  - Start from where the project says what it does: the README, the documentation, help texts
+    and man pages, the configuration it documents. Each rule found there is a candidate; then
+    find the code and configuration that carry it out, and add them as further places.
+  - A rule found only in code is a candidate too (a name that a server and a client written in
+    two languages both spell, a default copied into another program), but only if you can say,
+    in the words of a specification, what it is for. "The prefix of the topics a function call
+    is sent on" is such a rule; "the value of TOPIC_PREFIX" is not, and neither is a number that
+    merely happens to be the same in two loops.
+  - Do not carry the code's shape into the rule: what the entries of a list are is the rule, not
+    which members happen to stand between two others in a file.
+Report a rule even if its places do not agree right now: that is exactly what the project wants to
+hear about. Leave out anything stated only once.
+
+  name   a short name for the rule, in plain words
   type   one of String, Nat, Int, List String, List Nat
-  gloss  one sentence saying exactly what the value is, precise enough that someone shown a
-         single place and nothing else could read the value off it (for a list: what the entries
-         are; a list is compared as a set of entries, so do not say its order matters). Say what the value is, not how it is used elsewhere:
-         each place is shown alone to a reader who has to recognise it as stating this, and
-         "the words a response starts with, which the client parses" cannot be checked from
-         the one file that defines the words. "the status words of a response" can.
+  gloss  one sentence of a specification saying exactly what the value is, precise enough that
+         someone shown a single place and nothing else could read the value off it (for a list:
+         what the entries are; a list is compared as a set of entries, so do not say its order
+         matters). Write it for someone who uses the project: no names of functions, types,
+         constants or variables, no code. Say what the value is, not how it is used elsewhere:
+         "the words a response starts with, which the client parses" cannot be checked from the
+         one file that defines the words; "the status words of a response" can.
   places at least two, each {"at", "value", "quote"} and, for code and configuration, a pattern
+         or structure where the value is written as a value of its own. Where the code does not
+         write the list or value as one thing of its own (an array, an enum, a constant, a table),
+         leave the pattern out: a reader reads that place.
 
 When you have finished, call `finished("", searched)` saying where you looked, whether or not
-you found anything, and reply with one line per thing you reported.
+you found anything, and reply with one line per rule you reported.
 "#;
 
 // ---- small things ------------------------------------------------------------------------------
@@ -706,6 +724,53 @@ fn error(e: impl Into<String>) -> Value {
 }
 
 /// One tool call: what it says back to the agent. What is kept goes to PW_OUT, one line each.
+/// What the project's documentation says, all of it: the README, docs pages, man pages, text files.
+/// A name that occurs there is one its users are told, and may be in a specification.
+fn documentation(repo: &Path) -> &'static str {
+    static DOCS: OnceLock<String> = OnceLock::new();
+    DOCS.get_or_init(|| {
+        let mut all = String::new();
+        let mut todo = vec![repo.to_path_buf()];
+        while let Some(dir) = todo.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for e in entries.flatten() {
+                let path = e.path();
+                let name = e.file_name().to_string_lossy().to_string();
+                if path.is_dir() {
+                    if !name.starts_with('.') && !["node_modules", "target", "vendor", "dist", "build"].contains(&name.as_str()) {
+                        todo.push(path);
+                    }
+                } else if [".md", ".markdown", ".rst", ".txt", ".adoc", ".1", ".8"].iter().any(|x| name.ends_with(x)) && all.len() < 20_000_000 {
+                    all.push_str(&std::fs::read_to_string(&path).unwrap_or_default());
+                    all.push('\n');
+                }
+            }
+        }
+        all
+    })
+}
+
+/// Code in a gloss, if any: a name of a function, type, constant or variable, or code itself
+/// (`x`, a::b, f(), snake_case or CONSTANT_CASE or camelCase names, a.b() calls) that the
+/// project's documentation never mentions. A gloss is a specification's sentence; a name only the
+/// code knows was copied from the code. (A name the documentation tells its users, an option, an
+/// environment variable, a parameter of a public function, is part of the specification.)
+fn code_in(gloss: &str, repo: &Path) -> Option<String> {
+    let re = regex::Regex::new(concat!(
+        r"`[^`]+`",                                   // code spans
+        r"|\b\w+::\w+",                               // paths
+        r"|\b[A-Za-z_]\w*\(\)",                       // calls
+        r"|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b",        // snake_case
+        r"|\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b",        // CONSTANT_CASE
+        r"|\b[a-z]+[A-Z][A-Za-z0-9]*\b",              // camelCase
+        r"|\b[a-z_]\w*\.[a-z_]\w*\(",                 // method calls
+    )).unwrap();
+    let docs = documentation(repo);
+    let found = re.find_iter(gloss).map(|m| m.as_str().to_string())
+        .find(|m| { let bare = m.trim_matches('`').trim_end_matches("()").trim_end_matches('('); bare.is_empty() || !docs.contains(bare) });
+    found
+}
+
 pub fn call_find(name: &str, args: &Value) -> Value {
     let required: &[&str] = match name {
         "finished" => &[],
@@ -805,6 +870,10 @@ pub fn call_find(name: &str, args: &Value) -> Value {
             }
             if gloss.trim().is_empty() {
                 return error("say in one sentence exactly what the value is");
+            }
+            if let Some(code) = code_in(&gloss, &repo) {
+                return error(format!("the gloss is to say what the rule is in the words of a specification, for someone who uses the project; \
+                                      it names {}, which only the code knows (the documentation never mentions it). Say what the value is for, not where the code keeps it", code));
             }
             let (mut kept, mut wrong) = (vec![], Map::new());
             for p in list(args, "places") {

@@ -85,7 +85,7 @@ fn main() {
 
     match s(&env, "PW_TOOLS") {
         "find" => {
-            let mut job = if prompt.contains("CANNOT BE READ") { "repair" } else if prompt.contains("Task. Find things") { "new" } else { "further" };
+            let mut job = if prompt.contains("CANNOT BE READ") { "repair" } else if prompt.contains("Task. Find the rules") { "new" } else { "further" };
             let told = load(s(&env, "PW_DISCOVER_FACTS"));
             let declared = std::fs::read_to_string("pw-facts.json").ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(json!([]));
             let facts = |v: &Value| v.as_array().cloned().unwrap_or_default();
