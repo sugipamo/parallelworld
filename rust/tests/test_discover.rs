@@ -597,3 +597,35 @@ fn test_a_gloss_says_the_rule_not_where_the_code_keeps_it() {
     assert!(said[1].get("kept").is_some() && said[2].get("error").is_some(), "{:?}", said);       // (the third is declared already)
 }
 
+
+#[test]
+fn test_where_the_documentation_writes_a_value_is_found_by_the_value() {
+    // A search reads what it chooses to; where the documentation writes the value a fact holds as,
+    // that part is proposed too, and kept where a blind reader says it states the fact. A longer
+    // number that has the value in it, a changelog, and a part the reader says is about something
+    // else are not taken.
+    let w = Runs::new();
+    let facts = json!([{"name": "default timeout", "type": "String", "gloss": "how long a lock is waited for unless told otherwise",
+                        "places": [{"at": "app.py::TIMEOUT", "read": {"python": "value", "as": "string"}},
+                                   {"at": "config.json", "read": {"data": "timeout"}}]}]);
+    let repo = w.files(Some(facts.clone()), &[
+        ("app.py", "TIMEOUT = \"0.25\"\n"), ("config.json", "{\"timeout\": \"0.25\"}\n"),
+        ("docs/how-to.rst", "Waiting\n=======\n\nThe lock waits 0.25 seconds by default.\n"),
+        ("docs/bench.md", "# Bench\n\nThe median wait was 0.25 seconds.\n"),
+        ("README.md", "# Thing\n\nVersion 10.25 is out, and 0.250 too.\n"),
+        ("CHANGES.md", "# 1.0\n\nThe default became 0.25.\n")]);
+    let finished = json!({"lines": [{"started": true}, {"finished": "default timeout"}]});
+    let read_plan = json!({"docs/how-to.rst": {"object": "\"0.25\"", "quote": "The lock waits 0.25 seconds by default."},
+                           "docs/bench.md": {"why": "a measured median, not the default"}});
+
+    let (r, sessions) = w.run(json!({"further": finished, "read": read_plan}), &["--no-controls", "--no-values"]);
+    assert!(sessions.iter().all(|s| truthy(&getn(s, "job"))) && !r.stdout.contains("by value"), "{}", r.stdout);
+
+    let (r, _) = w.run(json!({"further": finished, "read": read_plan}), &["--no-controls", "--apply"]);
+    assert!(r.stdout.contains("nothing proposed by the search") && r.stdout.contains("the documentation writes the value of a fact in 2 part(s)"), "{}{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("1 of 2 place(s) found by value kept, 1 dropped, 0 not checked") && r.code == 0, "{}", r.stdout);
+    let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
+    let places: Vec<Value> = written[0]["places"].as_array().unwrap().clone();
+    assert_eq!(places.len(), 3);
+    assert_eq!(places[2], json!("docs/how-to.rst"));
+}
