@@ -525,7 +525,7 @@ fn test_a_new_fact_is_looked_for_further_in_the_same_run() {
                       "read": {"a.rs": {"object": "\"system.function.\"", "quote": "const P: &str = \"system.function.\";"},
                                "b.py": {"object": "\"system.function.\"", "quote": "P = \"system.function.\""},
                                "c.rs": {"object": "\"system.function.\"", "quote": "if t.starts_with(\"system.function.\") {}"}}});
-    let (r, sessions) = w.run(plan, &["--new"]);
+    let (r, sessions) = w.run(plan, &["--new", "--no-patterns"]);
     let jobs: Vec<Value> = sessions.iter().filter(|s| truthy(&getn(s, "job"))).map(|s| s["job"].clone()).collect();
     assert_eq!(jobs, [json!("new"), json!("follow")], "{}", r.stdout);
     assert!(r.stdout.contains("\nplace(s) of: prefix\n   keep c.rs  says \"system.function.\"\n") && r.stdout.contains("1 of 1 further place(s) of the new fact(s) kept"));
@@ -686,4 +686,37 @@ fn test_documentation_the_search_reported_nothing_from_is_read_by_one_more_sessi
     write(&repo.join("pw-facts.json"), "[]");
     let (_, sessions) = w.run(plan, &["--new", "--no-cover"]);
     assert!(sessions.iter().all(|s| s["job"] != "cover"));
+}
+
+#[test]
+fn a_new_fact_read_only_by_readers_is_given_a_place_a_way_of_reading_reads() {
+    // What readers alone read stands only where a person confirms it or a second model reads the
+    // same: for a new fact none of whose places has a way of reading, one more session looks for a
+    // place a pattern or a structure reads, and only what has one is taken.
+    let w = Runs::new();
+    let repo = w.files(Some(json!([])), &[
+        ("README.md", "# Thing\n\n## Modes\n\nIt runs in `fast` or `slow` mode.\n"), ("docs/guide.md", "# Guide\n\nPick a mode: fast, or slow.\n"),
+        ("app.py", "MODES = [\"fast\", \"slow\"]\n")]);
+    let modes = json!({"name": "modes", "type": "List String", "gloss": "the modes it runs in", "places": [
+        {"at": "README.md::Modes", "value": ["fast", "slow"], "quote": "It runs in `fast` or `slow` mode."},
+        {"at": "docs/guide.md", "value": ["fast", "slow"], "quote": "Pick a mode: fast, or slow."}]});
+    let plan = json!({
+        "new": {"calls": [["new_fact", modes], ["finished", {"searched": "the docs"}]]},
+        "follow": {"lines": [{"started": true}, {"finished": "modes"}]},
+        "reading": {"calls": [
+            ["add_place", {"fact": "modes", "at": "app.py::MODES", "value": ["fast", "slow"], "quote": "MODES = [\"fast\", \"slow\"]", "structure": {"python": "strings"}}],
+            ["finished", {"fact": "modes", "searched": "the code"}]]},
+        "read": {"README.md::Modes": {"object": "[\"fast\", \"slow\"]", "quote": "It runs in `fast` or `slow` mode."},
+                 "docs/guide.md": {"object": "[\"fast\", \"slow\"]", "quote": "Pick a mode: fast, or slow."},
+                 "app.py::MODES": {"object": "[\"fast\", \"slow\"]", "quote": "MODES = [\"fast\", \"slow\"]"}}});
+    let (r, sessions) = w.run(plan.clone(), &["--new", "--apply", "--no-cover"]);
+    assert_eq!(sessions.iter().filter(|s| s["job"] == "reading").count(), 1, "{}", r.stdout);
+    assert!(r.stdout.contains("the new fact(s) modes are read only by readers") && r.stdout.contains("1 of 1 place(s) with a way of reading kept"), "{}", serde_json::to_string(&sessions.iter().filter(|s| s["job"] == "reading").map(|s| s.get("replies").cloned()).collect::<Vec<_>>()).unwrap());
+    let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
+    assert_eq!(written[0]["places"][2], json!({"at": "app.py::MODES", "read": {"python": "strings", "sort": true}}));
+
+    // a fact with a computed place already, or --no-patterns: no such session
+    write(&repo.join("pw-facts.json"), "[]");
+    let (_, sessions) = w.run(plan, &["--new", "--no-cover", "--no-patterns"]);
+    assert!(sessions.iter().all(|s| s["job"] != "reading"));
 }

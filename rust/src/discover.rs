@@ -73,6 +73,14 @@ What a place is
   project to stay consistent? If yes, it is a place.
   Not a place: a dated record of what was the case once (results of an experiment, a changelog
   entry, a log), an example that merely happens to use the value, a test's input data.
+  Nor is a place that uses the same value for something else, however alike it looks: the same
+  exit status for another condition, the same number for another option or in another unit. A
+  place states the thing only if what it says is what the thing's description says; read the code
+  around a value (the condition it is used under, what it is passed to) before you report it.
+  A value that follows from another (a timeout of three intervals, a size twice another) is not
+  a thing of its own as the number it comes to today: what is stated is the relation. Report the
+  relation where it is written out as a value of its own (the factor 3) in the places that state
+  it, and leave out the number it gives.
 
   A list can also be stated in part. An example configuration uses some of the keys there are; a
   list of highlights names some of the commands. Such a place does not have to list everything,
@@ -245,6 +253,26 @@ project states somewhere else too (in any file: documentation, code, configurati
 A rule is something a user of the project, or someone changing it, has to be able to rely on:
 a default, a limit, a version, the set of commands or options or names it accepts. Leave out
 what is stated only once. Report a rule even if its places do not agree right now.
+"#;
+
+const READING: &str = r#"
+Task. Each rule below is stated in the places listed, and every one of those places is read by a
+reader: none of them has a way of reading (a pattern or a structure). A way of reading lets the
+project be checked without a reader, and lets what readers read be checked against it. For each
+rule, find one place that writes the value as a thing of its own, which a pattern or a structure
+can pick out exactly:
+  - one of the listed places, where it does (a list under its heading, a column of a table, a
+    constant, the choices of an option): report it with `replace_place(fact, old, at, value, quote, ...)`,
+    `old` and `at` both that place, with its way of reading;
+  - else a further place, in the code or configuration that defines the value or carries it out:
+    report it with `add_place(fact, at, value, quote, ...)`, with its way of reading.
+The value is the rule's value as the project's users write it, entry for entry; a place where the
+code calls the same things by names of its own does not write it. Report only places with a way of
+reading. Where no place writes the value as a thing of its own, leave the rule. Call
+`finished(fact, searched)` for each rule, whether or not you found a place, and reply with one
+line per rule.
+
+Rules:
 "#;
 
 const COVER_END: &str = r#"
@@ -1154,6 +1182,22 @@ fn headings(path: &str, text: &str) -> Vec<String> {
     }
 }
 
+/// The facts none of whose places has a way of reading: each is held only by what readers read,
+/// and a reading of one of them stands only where a person confirms it or a second model reads the same.
+fn read_only_by_readers(facts: &[Value]) -> Vec<Value> {
+    facts.iter().filter(|f| f.get("defined").is_none() && !list(f, "places").is_empty()
+        && list(f, "places").iter().all(|p| !(p.is_object() && truthy(p.get("read"))))).take(15).cloned().collect()
+}
+
+/// Have one session look, for facts read only by readers, for a place a way of reading can read.
+/// Only what it reports with a way of reading is returned.
+fn ways_of_reading(repo: &Path, model: &str, facts: &[Value], budget: f64) -> (Vec<Value>, Search) {
+    let names: Vec<String> = facts.iter().map(|f| s(f, "name").to_string()).collect();
+    let (proposals, run) = session(repo, model, &format!("{}{}{}", HOW, READING, listing(facts, true)), facts, budget, &names);
+    (proposals.into_iter().filter(|p| truthy(p["place"].get("read"))).collect(), run)
+}
+
+
 /// Have one more session read the documentation files the search reported nothing from.
 fn cover_docs(repo: &Path, model: &str, facts: &[Value], docs: &[(String, usize, Vec<String>)], budget: f64) -> (Vec<Value>, Search) {
     let mut files = String::from("\nFiles to read:\n");
@@ -1596,7 +1640,7 @@ fn pretty(v: &Value) -> String {
     String::from_utf8(out).expect("JSON is UTF-8") + "\n"
 }
 
-const USAGE: &str = "pw discover [--repo DIR] [--lean-dir DIR] [--model M] [--confirm-model M] [--budget 5] [--new] [--only repair|further|new] [--no-controls] [--seed N] [--no-follow] [--no-values] [--no-cover] [--apply | --apply-last]";
+const USAGE: &str = "pw discover [--repo DIR] [--lean-dir DIR] [--model M] [--confirm-model M] [--budget 5] [--new] [--only repair|further|new] [--no-controls] [--seed N] [--no-follow] [--no-values] [--no-cover] [--no-patterns] [--apply | --apply-last]";
 
 pub const HELP: &str = "pw discover: have an agent look after the places of the declared facts
 
@@ -1612,6 +1656,8 @@ pub const HELP: &str = "pw discover: have an agent look after the places of the 
   --no-follow            do not look further for the places of new facts kept
   --no-cover             with --new, do not have the documentation files the search reported
                          nothing from read by one more session
+  --no-patterns          with --new, do not look again for a place a way of reading reads, for a
+                         new fact read only by readers
   --no-values            do not look for the places of facts by their value: the parts of the
                          documentation that write a fact's value and are not its places, each
                          shown to a blind reader to say whether it states the fact
@@ -1633,7 +1679,7 @@ pub fn command(args: &[String]) -> R<i32> {
     let (o, rest) = crate::agent_opts(args, USAGE)?;
     let budget = if args.iter().any(|a| a == "--budget") { o.budget } else { 5.0 };
     let (mut want_new, mut only, mut controls, mut seed, mut apply, mut apply_last, mut follow) = (false, None::<String>, true, None::<u64>, false, false, true);
-    let (mut by_values, mut cover) = (true, true);
+    let (mut by_values, mut cover, mut patterns) = (true, true, true);
     for (k, v) in rest {
         let flag = |on: &mut bool, to: bool| if v.is_empty() { *on = to; Ok(()) } else { Err(format!("unknown argument {}; {}", v, USAGE)) };
         match k.as_str() {
@@ -1644,6 +1690,7 @@ pub fn command(args: &[String]) -> R<i32> {
             "--no-follow" => flag(&mut follow, false)?,
             "--no-values" => flag(&mut by_values, false)?,
             "--no-cover" => flag(&mut cover, false)?,
+            "--no-patterns" => flag(&mut patterns, false)?,
             "--only" if ["repair", "further", "new"].contains(&v.as_str()) => only = Some(v),
             "--only" => return Err(format!("--only is one of repair, further, new; {}", USAGE)),
             "--seed" => seed = Some(v.parse::<i64>().map_err(|_| "--seed is a number".to_string())? as u64),
@@ -1819,6 +1866,33 @@ pub fn command(args: &[String]) -> R<i32> {
                          verdicts2.len() - kept2.len() - unanswered, unanswered);
                 kept.extend(kept2);
                 fin = fin2;
+            }
+        }
+        // a new fact held only by what readers read waits on a person: is there a place a way of reading reads?
+        let unpatterned: Vec<Value> = read_only_by_readers(&fin.iter().filter(|f| !declared.contains(s(f, "name"))).cloned().collect::<Vec<_>>());
+        if patterns && !unpatterned.is_empty() {
+            let names: Vec<&str> = unpatterned.iter().map(|f| s(f, "name")).collect();
+            println!("\nthe new fact(s) {} are read only by readers: looking for a place a way of reading reads, with {} (one more session, at most ${}; --no-patterns leaves this out)",
+                     names.join(", "), model, budget);
+            let (more, run) = ways_of_reading(repo, model, &unpatterned, budget);
+            println!("   reading: {} turns, ${}", run.turns, run.cost);
+            for problem in &run.problems {
+                failed = true;
+                println!("   reading: INCOMPLETE: {}", problem);
+            }
+            let (_, added5) = merge(&fin, &more);
+            if added5.is_empty() {
+                println!("   no place with a way of reading proposed");
+            } else {
+                let (fin5, verdicts5, runs5) = confirm(repo, lean_dir, &fin, &more, &o.second, budget, &record)?;
+                show_verdicts(&fin, &added5, &verdicts5, &HashMap::new(), &[]);
+                let unanswered = verdicts5.iter().filter(|v| !v.answered).count();
+                let kept5: Vec<(String, String)> = verdicts5.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
+                failed = failed || unanswered > 0 || runs5.iter().any(|r| r.error.is_some());
+                println!("\n{} of {} place(s) with a way of reading kept, {} dropped, {} not checked", kept5.len(), verdicts5.len(),
+                         verdicts5.len() - kept5.len() - unanswered, unanswered);
+                kept.extend(kept5);
+                fin = fin5;
             }
         }
         // where the documentation writes a fact's value: a search reads what it chooses to, this looks everywhere
