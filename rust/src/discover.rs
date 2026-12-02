@@ -1884,26 +1884,10 @@ pub fn command(args: &[String]) -> R<i32> {
             if added5.is_empty() {
                 println!("   no place with a way of reading proposed");
             } else {
-                let (mut fin5, verdicts5, runs5) = confirm(repo, lean_dir, &fin, &more, &o.second, budget, &record)?;
+                let (fin5, verdicts5, runs5) = confirm(repo, lean_dir, &fin, &more, &o.second, budget, &record)?;
                 show_verdicts(&fin, &added5, &verdicts5, &HashMap::new(), &[]);
                 let unanswered = verdicts5.iter().filter(|v| !v.answered).count();
-                let mut kept5: Vec<(String, String)> = verdicts5.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
-                // a way of reading that computes another value than the places stating the fact read
-                // (an identifier for the name users write, say) would only make the fact fail: it is not kept
-                let work = scratch("pw-reading-");
-                let held_path = work.join(FACTS);
-                write_json(&held_path, &json!(fin5))?;
-                let after = decisions(&hold(repo, &record, &held_path, &Judge { always: false, gate: Gate::new(lean_dir.clone()) })?);
-                let _ = std::fs::remove_dir_all(&work);
-                for (name, at) in kept5.clone() {
-                    if after.get(&name).map_or(false, |d| s(d, "state") == "violated") {
-                        if let (Some(i), Some(was)) = (fin5.iter().position(|f| s(f, "name") == name), fin.iter().find(|f| s(f, "name") == name)) {
-                            fin5[i] = was.clone();
-                        }
-                        println!("   not kept: {} at {}: the way of reading computes another value than the places stating it read (it is not written as users write it there)", name, at);
-                        kept5.retain(|(n, _)| *n != name);
-                    }
-                }
+                let kept5: Vec<(String, String)> = verdicts5.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
                 failed = failed || unanswered > 0 || runs5.iter().any(|r| r.error.is_some());
                 println!("\n{} of {} place(s) with a way of reading kept, {} dropped, {} not checked", kept5.len(), verdicts5.len(),
                          verdicts5.len() - kept5.len() - unanswered, unanswered);
@@ -1932,6 +1916,26 @@ pub fn command(args: &[String]) -> R<i32> {
                          verdicts3.len() - kept3.len() - unanswered, unanswered);
                 kept.extend(kept3);
                 fin = fin3;
+            }
+        }
+        // a place that reads the value spelled otherwise than the places stating it (the code's
+        // identifier, TimeCpu or orgmode, for the name users write, time_cpu or org-mode) reads another
+        // written form of it: kept, it only makes the fact fail
+        if !kept.is_empty() {
+            let work = scratch("pw-spelled-");
+            let held_path = work.join(FACTS);
+            write_json(&held_path, &json!(fin))?;
+            let report = hold(repo, &record, &held_path, &Judge { always: false, gate: Gate::new(lean_dir.clone()) })?;
+            let _ = std::fs::remove_dir_all(&work);
+            for (name, at, reads, others) in spelled_otherwise(&report, &kept) {
+                println!("\nnot kept: {} at {}: it reads {}, the other places write {}: the same, spelled otherwise (letter case, punctuation), so it reads another written form of the value",
+                         name, at, reads, others);
+                if let Some(f) = fin.iter_mut().find(|f| s(f, "name") == name) {
+                    if let Some(Value::Array(ps)) = f.get_mut("places") {
+                        ps.retain(|p| s(p, "at") != at && p.as_str() != Some(at.as_str()));
+                    }
+                }
+                kept.retain(|(n, a)| !(*n == name && *a == at));
             }
         }
         if apply && !kept.is_empty() {
@@ -1966,9 +1970,65 @@ pub fn command(args: &[String]) -> R<i32> {
     Ok(if failed || !still.is_empty() { 1 } else { 0 })
 }
 
+/// Of the places added in this run, those of a fact that does not hold whose value differs from what
+/// other places state only in spelling (letter case, and what is not a letter or digit), where those
+/// others agree with one another as written. Returns (fact, place, what it reads, what they write).
+fn spelled_otherwise(report: &Value, added: &[(String, String)]) -> Vec<(String, String, String, String)> {
+    use std::collections::BTreeSet;
+    let mut out = vec![];
+    for d in list(report, "decisions") {
+        if s(&d, "state") != "violated" {
+            continue;
+        }
+        let ps: Vec<(String, bool, BTreeSet<String>, BTreeSet<String>, String)> = list(&d, "places").iter().filter_map(|p| {
+            let reads = p.get("reads as")?.as_str()?.to_string();
+            let items = match serde_json::from_str::<Value>(&reads).ok()? { Value::Array(a) => a, x => vec![x] };
+            let exact: BTreeSet<String> = items.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).collect();
+            let spelled = exact.iter().map(|t| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()).collect();
+            Some((s(p, "at").to_string(), truthy(p.get("some")), exact, spelled, reads))
+        }).collect();
+        let fits = |a: &BTreeSet<String>, some_a: bool, b: &BTreeSet<String>, some_b: bool| match (some_a, some_b) {
+            (false, false) => a == b,
+            (true, false) => a.is_subset(b),
+            (false, true) => b.is_subset(a),
+            _ => false,
+        };
+        let company = |i: usize| ps.iter().enumerate().any(|(j, q)| j != i && fits(&ps[i].2, ps[i].1, &q.2, q.1));
+        for (i, p) in ps.iter().enumerate() {
+            if !added.iter().any(|(n, a)| n == s(&d, "fact") && *a == p.0) || company(i) {
+                continue;
+            }
+            if let Some(q) = ps.iter().enumerate().find(|(j, q)| *j != i && company(*j) && fits(&p.3, p.1, &q.3, q.1)).map(|(_, q)| q) {
+                out.push((s(&d, "fact").to_string(), p.0.clone(), p.4.clone(), q.4.clone()));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod values {
     use super::*;
+
+    #[test]
+    fn a_place_reading_the_value_spelled_otherwise_is_named() {
+        let place = |at: &str, reads: &str, some: bool| json!({"at": at, "reads as": reads, "some": some});
+        let report = json!({"decisions": [
+            {"fact": "formats", "state": "violated", "places": [
+                place("README.md::Export", r#"["CSV", "JSON", "org-mode"]"#, false), place("README.md::Features", r#"["CSV", "JSON"]"#, true),
+                place("src/cli.rs", r#"["csv", "json", "orgmode"]"#, false)]},
+            {"fact": "presets", "state": "violated", "places": [      // a real difference: for a person
+                place("a.md", r#"["fast", "slow"]"#, false), place("b.md", r#"["fast", "slow"]"#, false), place("c.rs", r#"["fast"]"#, false)]},
+            {"fact": "tie", "state": "violated", "places": [          // one against one: which is right is for a person
+                place("a.md", r#""Fast""#, false), place("c.rs", r#""fast""#, false)]},
+            {"fact": "held", "state": "current", "places": [place("a.md", "3", false)]}]});
+        let added: Vec<(String, String)> = [("formats", "src/cli.rs"), ("formats", "README.md::Export"), ("presets", "c.rs"), ("tie", "c.rs")]
+            .iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let found = spelled_otherwise(&report, &added);
+        assert_eq!(found.iter().map(|f| (f.0.as_str(), f.1.as_str())).collect::<Vec<_>>(), [("formats", "src/cli.rs")]);
+        assert_eq!(found[0].3, r#"["CSV", "JSON", "org-mode"]"#);
+        assert!(spelled_otherwise(&report, &[]).is_empty());          // a place declared before is left as it is
+    }
 
     #[test]
     fn a_value_is_looked_for_as_written_where_it_is_distinctive() {

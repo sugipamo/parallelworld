@@ -725,8 +725,8 @@ fn a_new_fact_read_only_by_readers_is_given_a_place_a_way_of_reading_reads() {
     let (_, sessions) = w.run(plan.clone(), &["--new", "--no-cover", "--no-patterns"]);
     assert!(sessions.iter().all(|s| s["job"] != "reading"));
 
-    // a way of reading that computes the names as the code spells them, not as users write them,
-    // would make the fact fail: it is not kept
+    // a place that reads the names as the code spells them, not as users write them, would make
+    // the fact fail: it is not kept, whichever step proposed it
     write(&repo.join("pw-facts.json"), "[]");
     write(&repo.join("app.py"), "MODES = [\"Fast\", \"Slow\"]\n");
     let mut other = plan;
@@ -734,7 +734,7 @@ fn a_new_fact_read_only_by_readers_is_given_a_place_a_way_of_reading_reads() {
     other["reading"]["calls"][0][1]["value"] = json!(["Fast", "Slow"]);
     other["read"]["app.py::MODES"] = json!({"object": "[\"Fast\", \"Slow\"]", "quote": "MODES = [\"Fast\", \"Slow\"]"});
     let (r, _) = w.run(other, &["--new", "--apply", "--no-cover"]);
-    assert!(r.stdout.contains("not kept: modes at app.py::MODES") && r.stdout.contains("0 of 1 place(s) with a way of reading kept"), "{}", r.stdout);
+    assert!(r.stdout.contains("not kept: modes at app.py::MODES: it reads [\"Fast\", \"Slow\"], the other places write [\"fast\", \"slow\"]"), "{}", r.stdout);
     let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
     assert!(list_has_no(&written[0]["places"], "app.py::MODES"), "{}", written);
 }
