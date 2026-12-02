@@ -148,6 +148,17 @@ pub fn command(args: &[String]) -> R<i32> {
             return Ok(1);
         }
         run(&step.args)?;
+        // every rate as measured meets the bar, but too few trials to be sure of it (one miss in 27): one more run, once
+        if !kernel::counts_here(&repo, m) && more_would_tell(&repo, m) {
+            let mut again = step.args.clone();
+            again.extend(["--seed".to_string(), "2".to_string()]);
+            let more = Step { what: &format!("{} read as well as the bar asks, but on too few trials to be sure of it: measure it once more, the counts are added up", m),
+                              args: again, cost: step.cost.clone() };
+            if !agreed(&more, yes) {
+                return Ok(1);
+            }
+            run(&more.args)?;
+        }
         if !kernel::counts_here(&repo, m) {
             println!("\n{} did not meet the bar of pw-rules.json here, so its readings would not count: see what pw calibrate printed above. Nothing further is taken.", m);
             return Ok(1);
@@ -207,6 +218,43 @@ pub fn command(args: &[String]) -> R<i32> {
     Ok(code)
 }
 
+/// Whether a reader not counted yet could be counted after one more run: it has been measured once,
+/// and every rate as measured (not its bound) meets the bar of pw-rules.json.
+fn more_would_tell(repo: &Path, model: &str) -> bool {
+    let Ok(pooled) = crate::text::measurements(repo, Some(&kernel::instructions_id())) else { return false };
+    let Some(m) = pooled.iter().find(|m| m["model"] == model) else { return false };
+    let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
+    let bar = kernel::rules(repo).ok().and_then(|r| r.get("a blind reader counts if measured").cloned()).unwrap_or_default();
+    let at = |k: &str| bar.get(k).and_then(Value::as_f64);
+    let rate = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
+    n("runs") == 1.0 && n("planted") > 0.0
+        && at("read at least").map_or(true, |x| rate(n("read"), n("planted")) >= x)
+        && at("stuck at most").map_or(true, |x| rate(n("stuck"), n("planted")) <= x)
+        && at("takes another thing for it at most").map_or(true, |x| rate(n("accepted"), n("decoys")) <= x)
+        && at("picks one of two values at most").map_or(true, |x| rate(n("picked"), n("twice")) <= x)
+}
+
 fn cents(x: f64) -> String {
     if x.fract() == 0.0 { format!("{}", x as i64) } else { format!("{:.2}", x) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn one_more_run_only_where_the_rates_meet_the_bar_and_the_trials_are_too_few() {
+        let dir = std::env::temp_dir().join(format!("pw-start-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |read: i64, accepted: i64| json!({"model": "m", "instructions": kernel::instructions_id(),
+            "planted": {"n": 27, "read": read, "stuck": 0}, "decoys": {"n": 30, "accepted": accepted}, "twice": {"n": 34, "picked": 6}});
+        let with = |runs: Value| { std::fs::write(dir.join("pw-calibration.json"), runs.to_string()).unwrap(); more_would_tell(&dir, "m") };
+        assert!(with(json!([run(26, 0)])));                 // one miss in 27: 0.96 read, but the bound is 0.81
+        assert!(!with(json!([run(20, 0)])));                // reads too few as measured
+        assert!(!with(json!([run(26, 9)])));                // takes too many decoys as measured
+        assert!(!with(json!([run(26, 0), run(26, 0)])));    // measured twice already
+        assert!(!more_would_tell(&dir, "other"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

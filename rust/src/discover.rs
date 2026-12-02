@@ -1395,6 +1395,7 @@ fn doc_files(repo: &Path) -> Vec<(String, String)> {
 
 /// The value a fact holds as, as it would be written in prose, where it is distinctive enough to
 /// look for: a single value (not a list) of three characters or more, or with a decimal point.
+/// Not a single word of letters: that is written everywhere in other senses.
 /// A number its places read in thousandths (0.05 read as 50) is written as the places write it.
 fn written_forms(term: &str, permille: bool) -> Vec<String> {
     let t = term.trim();
@@ -1409,7 +1410,9 @@ fn written_forms(term: &str, permille: bool) -> Vec<String> {
         Ok(n) if permille => format!("{}.{}", n / 1000, if n % 1000 == 0 { "0".to_string() } else { format!("{:03}", n % 1000).trim_end_matches('0').to_string() }),
         _ => v,
     };
-    let distinctive = form.chars().count() >= 3 || (form.contains('.') && form.chars().any(|c| c.is_ascii_digit()));
+    // (a single word of letters, "True", "lease", is written all over the documentation in other senses)
+    let word = form.chars().all(char::is_alphabetic);
+    let distinctive = !word && (form.chars().count() >= 3 || (form.contains('.') && form.chars().any(|c| c.is_ascii_digit())));
     if distinctive && !form.contains('\n') { vec![form] } else { vec![] }
 }
 
@@ -1871,4 +1874,22 @@ pub fn command(args: &[String]) -> R<i32> {
         println!("part of this run failed (marked INCOMPLETE or ???? above): that is not a finding, run it again");
     }
     Ok(if failed || !still.is_empty() { 1 } else { 0 })
+}
+
+#[cfg(test)]
+mod values {
+    use super::*;
+
+    #[test]
+    fn a_value_is_looked_for_as_written_where_it_is_distinctive() {
+        assert_eq!(written_forms("\"0.25\"", false), ["0.25"]);
+        assert_eq!(written_forms("50", true), ["0.05"]);
+        assert_eq!(written_forms("1000", true), ["1.0"]);
+        assert_eq!(written_forms("8080", false), ["8080"]);
+        assert_eq!(written_forms("\"system.function.\"", false), ["system.function."]);
+        assert_eq!(written_forms("\"two words\"", false), ["two words"]);
+        for plain in ["\"True\"", "\"False\"", "\"lease\"", "14", "[\"a\", \"b\"]"] {
+            assert!(written_forms(plain, false).is_empty(), "{}", plain);    // a word of letters, too short, a list
+        }
+    }
 }
