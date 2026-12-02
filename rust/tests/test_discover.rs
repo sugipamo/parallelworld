@@ -695,11 +695,11 @@ fn a_new_fact_read_only_by_readers_is_given_a_place_a_way_of_reading_reads() {
     // place a pattern or a structure reads, and only what has one is taken.
     let w = Runs::new();
     let repo = w.files(Some(json!([])), &[
-        ("README.md", "# Thing\n\n## Modes\n\nIt runs in `fast` or `slow` mode.\n"), ("docs/guide.md", "# Guide\n\nPick a mode: fast, or slow.\n"),
+        ("README.md", "# Thing\n\n## Modes\n\nIt runs in `fast` or `slow` mode.\n"), ("docs/guide.md", "# Guide\n\nPick a mode: slow, or fast.\n"),
         ("app.py", "MODES = [\"fast\", \"slow\"]\n")]);
     let modes = json!({"name": "modes", "type": "List String", "gloss": "the modes it runs in", "places": [
         {"at": "README.md::Modes", "value": ["fast", "slow"], "quote": "It runs in `fast` or `slow` mode."},
-        {"at": "docs/guide.md", "value": ["fast", "slow"], "quote": "Pick a mode: fast, or slow."}]});
+        {"at": "docs/guide.md", "value": ["slow", "fast"], "quote": "Pick a mode: slow, or fast."}]});
     let plan = json!({
         "new": {"calls": [["new_fact", modes], ["finished", {"searched": "the docs"}]]},
         "follow": {"lines": [{"started": true}, {"finished": "modes"}]},
@@ -707,7 +707,7 @@ fn a_new_fact_read_only_by_readers_is_given_a_place_a_way_of_reading_reads() {
             ["add_place", {"fact": "modes", "at": "app.py::MODES", "value": ["fast", "slow"], "quote": "MODES = [\"fast\", \"slow\"]", "structure": {"python": "strings"}}],
             ["finished", {"fact": "modes", "searched": "the code"}]]},
         "read": {"README.md::Modes": {"object": "[\"fast\", \"slow\"]", "quote": "It runs in `fast` or `slow` mode."},
-                 "docs/guide.md": {"object": "[\"fast\", \"slow\"]", "quote": "Pick a mode: fast, or slow."},
+                 "docs/guide.md": {"object": "[\"slow\", \"fast\"]", "quote": "Pick a mode: slow, or fast."},
                  "app.py::MODES": {"object": "[\"fast\", \"slow\"]", "quote": "MODES = [\"fast\", \"slow\"]"}}});
     let (r, sessions) = w.run(plan.clone(), &["--new", "--apply", "--no-cover"]);
     assert_eq!(sessions.iter().filter(|s| s["job"] == "reading").count(), 1, "{}", r.stdout);
@@ -715,8 +715,30 @@ fn a_new_fact_read_only_by_readers_is_given_a_place_a_way_of_reading_reads() {
     let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
     assert_eq!(written[0]["places"][2], json!({"at": "app.py::MODES", "read": {"python": "strings", "sort": true}}));
 
+    // the readings of the documentation were taken before a way of reading sorted the list: they
+    // are compared sorted all the same, and the fact holds
+    let check = pw_args(&["check", "--repo", &repo.display().to_string(), "--unconfirmed", "warn"]);
+    assert!(check.stdout.contains("fact: modes") && !check.stdout.contains("FAIL"), "{}{}", check.stdout, check.stderr);
+
     // a fact with a computed place already, or --no-patterns: no such session
     write(&repo.join("pw-facts.json"), "[]");
-    let (_, sessions) = w.run(plan, &["--new", "--no-cover", "--no-patterns"]);
+    let (_, sessions) = w.run(plan.clone(), &["--new", "--no-cover", "--no-patterns"]);
     assert!(sessions.iter().all(|s| s["job"] != "reading"));
+
+    // a way of reading that computes the names as the code spells them, not as users write them,
+    // would make the fact fail: it is not kept
+    write(&repo.join("pw-facts.json"), "[]");
+    write(&repo.join("app.py"), "MODES = [\"Fast\", \"Slow\"]\n");
+    let mut other = plan;
+    other["reading"]["calls"][0][1]["quote"] = json!("MODES = [\"Fast\", \"Slow\"]");
+    other["reading"]["calls"][0][1]["value"] = json!(["Fast", "Slow"]);
+    other["read"]["app.py::MODES"] = json!({"object": "[\"Fast\", \"Slow\"]", "quote": "MODES = [\"Fast\", \"Slow\"]"});
+    let (r, _) = w.run(other, &["--new", "--apply", "--no-cover"]);
+    assert!(r.stdout.contains("not kept: modes at app.py::MODES") && r.stdout.contains("0 of 1 place(s) with a way of reading kept"), "{}", r.stdout);
+    let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
+    assert!(list_has_no(&written[0]["places"], "app.py::MODES"), "{}", written);
+}
+
+fn list_has_no(places: &Value, at: &str) -> bool {
+    places.as_array().unwrap().iter().all(|p| p.as_str() != Some(at) && p.get("at").and_then(Value::as_str) != Some(at))
 }

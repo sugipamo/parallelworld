@@ -204,17 +204,7 @@ pub fn read_place(st: &mut State, judge: &Judge, h: &str, place: &str, obj: Opti
     // a list that the fact's ways of reading sort is compared sorted: what a reader states is put
     // in that order here, so that a reader is not asked to sort, and cannot sort it differently
     let compared_sorted = typ.starts_with("List ") && places.iter().any(|p| p.get("reader").map_or(false, |r| r.get("sort").and_then(Value::as_bool).unwrap_or(false)));
-    let obj = match serde_json::from_str::<Value>(&obj) {
-        Ok(Value::Array(mut a)) if how.is_none() && compared_sorted => {
-            if a.iter().all(Value::is_string) {
-                a.sort_by(|x, y| x.as_str().cmp(&y.as_str()));
-            } else if a.iter().all(|x| x.as_i64().map_or(false, |n| n >= 0)) {
-                a.sort_by_key(|x| x.as_i64());
-            }
-            format!("[{}]", a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "))
-        }
-        _ => obj,
-    };
+    let obj = if how.is_none() && compared_sorted { sorted_list(&obj).unwrap_or(obj) } else { obj };
     if how.is_none() && json_like(&typ) && written(&typ, &obj).is_none() {
         // what a reader says a place states is a value, not a computation
         let example = match typ.chars().next() { Some('S') => "\"fast\"", Some('N') => "14", Some('I') => "-3", _ => "[\"a\", \"b\"] or [1, 2]" };
@@ -1259,7 +1249,12 @@ pub fn recheck_fact(st: &mut State, judge: &Judge, fact: &Fact, cwd: &Path, give
             target = Some(format!("(({}) {})", s(how, "as"), args.join(" ")));
         }
     }
-    let reads = |p: &Map<String, Value>| p["reads as"].as_str().unwrap_or("").to_string();
+    // (a list the fact's ways of reading sort is compared sorted, also as stated before one of them came to sort it)
+    let sorts = fact.typ.starts_with("List ") && fact.places.iter().any(|p| p.reader.as_ref().map_or(false, |r| r.get("sort").and_then(Value::as_bool).unwrap_or(false)));
+    let reads = |p: &Map<String, Value>| {
+        let t = p["reads as"].as_str().unwrap_or("").to_string();
+        if sorts { sorted_list(&t).unwrap_or(t) } else { t }
+    };
     let is_some = |p: &Map<String, Value>| p.contains_key("some");
     let whole: Vec<usize> = (0..places.len()).filter(|i| !is_some(&places[*i])).collect();
     let m_of = |p: &Map<String, Value>| p["m"].as_str().unwrap_or("").to_string();
@@ -1381,7 +1376,9 @@ pub fn recheck_fact(st: &mut State, judge: &Judge, fact: &Fact, cwd: &Path, give
         let asked = &asked_at[at.as_str()];
         let (info, who) = view(st, &m, asked).ok_or("a reading that does not answer the question asked")?;
         let partial = is_some(&places[i]);
-        let others: Vec<(&Model, &Who)> = whole_ms.iter().filter(|(j, qm, _)| *j != i && !partial && st.models[qm].obj == info.obj)
+        // (the same value: as written, or the same entries where the fact's list is compared sorted)
+        let same_obj = |a: &str, b: &str| a == b || (sorts && sorted_list(&st.objs[a]).map_or(false, |x| Some(x) == sorted_list(&st.objs[b])));
+        let others: Vec<(&Model, &Who)> = whole_ms.iter().filter(|(j, qm, _)| *j != i && !partial && same_obj(&st.models[qm].obj, &info.obj))
             .filter_map(|(_, qm, qat)| view(st, qm, &asked_at[qat.as_str()])).collect();
         let readers = counted(who, &measured);
         let mine: Vec<(&Model, &Who)> = readings.iter().filter(|(a, _)| *a == at).filter_map(|(_, x)| view(st, x, asked)).collect();
@@ -1487,4 +1484,18 @@ pub fn recheck(st: &mut State, judge: &Judge, facts: &[Fact], cwd: &Path) -> R<V
         decisions.push(entry(st, judge, facts, cwd, f, &[], &mut done)?);
     }
     Ok(json!({ "decisions": decisions }))
+}
+
+/// A list of strings or of natural numbers, written out, in sorted order, written as a reading is
+/// recorded; None for anything else.
+fn sorted_list(obj: &str) -> Option<String> {
+    let Ok(Value::Array(mut a)) = serde_json::from_str::<Value>(obj) else { return None };
+    if a.iter().all(Value::is_string) {
+        a.sort_by(|x, y| x.as_str().cmp(&y.as_str()));
+    } else if a.iter().all(|x| x.as_i64().map_or(false, |n| n >= 0)) {
+        a.sort_by_key(|x| x.as_i64());
+    } else {
+        return None;
+    }
+    Some(format!("[{}]", a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")))
 }

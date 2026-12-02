@@ -1884,10 +1884,26 @@ pub fn command(args: &[String]) -> R<i32> {
             if added5.is_empty() {
                 println!("   no place with a way of reading proposed");
             } else {
-                let (fin5, verdicts5, runs5) = confirm(repo, lean_dir, &fin, &more, &o.second, budget, &record)?;
+                let (mut fin5, verdicts5, runs5) = confirm(repo, lean_dir, &fin, &more, &o.second, budget, &record)?;
                 show_verdicts(&fin, &added5, &verdicts5, &HashMap::new(), &[]);
                 let unanswered = verdicts5.iter().filter(|v| !v.answered).count();
-                let kept5: Vec<(String, String)> = verdicts5.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
+                let mut kept5: Vec<(String, String)> = verdicts5.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
+                // a way of reading that computes another value than the places stating the fact read
+                // (an identifier for the name users write, say) would only make the fact fail: it is not kept
+                let work = scratch("pw-reading-");
+                let held_path = work.join(FACTS);
+                write_json(&held_path, &json!(fin5))?;
+                let after = decisions(&hold(repo, &record, &held_path, &Judge { always: false, gate: Gate::new(lean_dir.clone()) })?);
+                let _ = std::fs::remove_dir_all(&work);
+                for (name, at) in kept5.clone() {
+                    if after.get(&name).map_or(false, |d| s(d, "state") == "violated") {
+                        if let (Some(i), Some(was)) = (fin5.iter().position(|f| s(f, "name") == name), fin.iter().find(|f| s(f, "name") == name)) {
+                            fin5[i] = was.clone();
+                        }
+                        println!("   not kept: {} at {}: the way of reading computes another value than the places stating it read (it is not written as users write it there)", name, at);
+                        kept5.retain(|(n, _)| *n != name);
+                    }
+                }
                 failed = failed || unanswered > 0 || runs5.iter().any(|r| r.error.is_some());
                 println!("\n{} of {} place(s) with a way of reading kept, {} dropped, {} not checked", kept5.len(), verdicts5.len(),
                          verdicts5.len() - kept5.len() - unanswered, unanswered);
