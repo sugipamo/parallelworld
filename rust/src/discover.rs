@@ -45,7 +45,7 @@ use crate::agent::{self, list, s};
 use crate::calibrate::Rng;
 use crate::kernel::{self, Judge};
 use crate::lean::Gate;
-use crate::read::{anchored, compute, json_part, locate, md_section, py_part, reader, rst_headings, rst_section, rx};
+use crate::read::{anchored, compute, json_part, locate, md_headings, md_section, py_part, reader, rst_headings, rst_section, rx};
 use crate::util::*;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -210,7 +210,10 @@ Work as one writes a specification from a project, not as one copies its code:
     which members happen to stand between two others in a file.
 Report a rule even if its places do not agree right now: that is exactly what the project wants to
 hear about. Leave out anything stated only once.
+"#;
 
+/// What a rule is reported with: the search for new facts and the reading of the documentation it missed.
+const RULE_FIELDS: &str = r#"
   name   a short name for the rule, in plain words
   type   one of String, Nat, Int, List String, List Nat
   gloss  one sentence of a specification saying exactly what the value is, precise enough that
@@ -224,8 +227,28 @@ hear about. Leave out anything stated only once.
          or structure where the value is written as a value of its own. Where the code does not
          write the list or value as one thing of its own (an array, an enum, a constant, a table),
          leave the pattern out: a reader reads that place.
+"#;
 
+const NEW_END: &str = r#"
 When you have finished, call `finished("", searched)` saying where you looked, whether or not
+you found anything, and reply with one line per rule you reported.
+"#;
+
+const COVER: &str = r#"
+Task. A search for the rules this project lays down in two or more places reported nothing from
+the documentation files below. Read each of them, all of it, as one reads a specification: a
+long one section by section (its headings are listed). For each rule a file states that the
+project states somewhere else too (in any file: documentation, code, configuration), report it:
+  - with `add_place(fact, at, value, quote, ...)` if it is one of the rules listed further below
+    (the place in this file);
+  - else with `new_fact(name, type, gloss, places)`: the place in this file and the others.
+A rule is something a user of the project, or someone changing it, has to be able to rely on:
+a default, a limit, a version, the set of commands or options or names it accepts. Leave out
+what is stated only once. Report a rule even if its places do not agree right now.
+"#;
+
+const COVER_END: &str = r#"
+When you have read them, call `finished("", searched)` naming the files you read, whether or not
 you found anything, and reply with one line per rule you reported.
 "#;
 
@@ -299,7 +322,7 @@ fn narrow(at: &str, quote: &str, repo: &Path) -> String {
     let titles: Vec<String> = if at.ends_with(".rst") {
         rst_headings(&text).into_iter().map(|h| h.1).collect()
     } else {
-        regex::Regex::new(r"(?m)^#+\s+(.*?)\s*#*\s*$").unwrap().captures_iter(&text).map(|c| c[1].to_string()).collect()
+        md_headings(&text).into_iter().map(|h| h.1).collect()
     };
     let q = norm(quote);
     let mut best: Option<(usize, String)> = None;
@@ -321,7 +344,7 @@ fn titles_count(text: &str, title: &str, at: &str) -> usize {
     if at.ends_with(".rst") {
         rst_headings(text).iter().filter(|h| h.1 == title).count()
     } else {
-        regex::Regex::new(r"(?m)^#+\s+(.*?)\s*#*\s*$").unwrap().captures_iter(text).filter(|c| c[1].trim() == title).count()
+        md_headings(text).iter().filter(|h| h.1 == title.trim()).count()
     }
 }
 
@@ -339,7 +362,8 @@ fn part(at: &str, repo: &Path) -> R<String> {
     if part.is_empty() {
         // a long file that has parts is named by the part that states it: a reader is shown what is named
         let chars = text.chars().count();
-        let parts = [".md", ".markdown", ".rst", ".py", ".json"].iter().any(|e| path.ends_with(e));
+        // (a Markdown or reStructuredText file none of whose headings can be read has no part to name: it is named whole)
+        let parts = [".py", ".json"].iter().any(|e| path.ends_with(e)) || !headings(path, &text).is_empty();
         if chars > LONG_WHOLE && parts {
             return Err(format!("{} is {} characters, too long to be shown whole to every reader of this place: name the part that states it, {}::PART \
                                 (a heading in Markdown or reStructuredText, a name in Python, a key path in JSON)", path, agent::thousands(chars), path));
@@ -356,7 +380,7 @@ fn part(at: &str, repo: &Path) -> R<String> {
     } else if path.ends_with(".md") || path.ends_with(".markdown") {
         let found = md_section(&text, part);
         if found.is_none() {
-            let heads: Vec<String> = rx(r"^#+\s+(.*?)\s*#*\s*$")?.captures_iter(&text).take(60).map(|c| c[1].to_string()).collect();
+            let heads: Vec<String> = md_headings(&text).into_iter().take(60).map(|h| h.1).collect();
             return Err(format!("{} has no heading {}; its headings are {}", path, pyrepr(part), pylist(&heads)));
         }
         found
@@ -1085,7 +1109,62 @@ fn repair(repo: &Path, model: &str, facts: &[Value], broken: &[(String, String, 
 
 fn new(repo: &Path, model: &str, facts: &[Value], budget: f64) -> (Vec<Value>, Search) {
     let declared = if facts.is_empty() { String::new() } else { format!("\nAlready declared (do not report these again):\n{}", listing(facts, false)) };
-    session(repo, model, &format!("{}{}{}", HOW, NEW, declared), facts, budget, &[String::new()])
+    session(repo, model, &format!("{}{}{}{}{}", HOW, NEW, RULE_FIELDS, NEW_END, declared), facts, budget, &[String::new()])
+}
+
+/// The documentation files no place of a fact is in and no proposal of the search named, with
+/// their size and, for a long one, its headings: [(path, characters, headings)]. A search reads
+/// what it chooses to; a file of the documentation it reported nothing from may not have been read.
+/// The largest first, at most COVER_FILES; files too short to state a rule are left out.
+fn uncovered_docs(repo: &Path, facts: &[Value], proposals: &[Value]) -> Vec<(String, usize, Vec<String>)> {
+    const COVER_FILES: usize = 12;
+    let file = |x: &str| x.split("::").next().unwrap_or("").to_string();
+    let mut named: HashSet<String> = facts.iter().flat_map(places_of).map(|at| file(&at)).collect();
+    for p in proposals {
+        for place in std::iter::once(&p["place"]).chain(p["places"].as_array().into_iter().flatten()) {
+            if let Some(at) = place.get("at").and_then(Value::as_str) {
+                named.insert(file(at));
+            }
+        }
+    }
+    let skip = ["LICENSE", "LICENCE", "COPYING", "CODE_OF_CONDUCT", "AUTHORS", "CONTRIBUTORS"];
+    let mut out: Vec<(String, usize, Vec<String>)> = doc_files(repo).into_iter()
+        .filter(|(path, _)| !named.contains(path))
+        .filter(|(path, _)| { let base = path.rsplit('/').next().unwrap_or("").to_uppercase(); !skip.iter().any(|x| base.starts_with(x)) })
+        .map(|(path, text)| {
+            let chars = text.chars().count();
+            let heads = if chars <= LONG_WHOLE { vec![] } else { headings(&path, &text) };
+            (path, chars, heads)
+        })
+        .filter(|(_, chars, _)| *chars >= 300)
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    out.truncate(COVER_FILES);
+    out
+}
+
+/// The titles of a Markdown or reStructuredText text's headings, as a part of it is named; none for other files.
+fn headings(path: &str, text: &str) -> Vec<String> {
+    if path.ends_with(".rst") {
+        rst_headings(text).into_iter().map(|h| h.1).collect()
+    } else if path.ends_with(".md") || path.ends_with(".markdown") {
+        md_headings(text).into_iter().map(|h| h.1).collect()
+    } else {
+        vec![]
+    }
+}
+
+/// Have one more session read the documentation files the search reported nothing from.
+fn cover_docs(repo: &Path, model: &str, facts: &[Value], docs: &[(String, usize, Vec<String>)], budget: f64) -> (Vec<Value>, Search) {
+    let mut files = String::from("\nFiles to read:\n");
+    for (path, chars, heads) in docs {
+        files += &format!("- {} ({} characters)\n", path, agent::thousands(*chars));
+        if !heads.is_empty() {
+            files += &format!("    its headings: {}\n", heads.iter().take(80).map(|h| pystr(h)).collect::<Vec<_>>().join(", "));
+        }
+    }
+    let known = if facts.is_empty() { String::new() } else { format!("\nThe rules declared or reported already (a place of one of these is reported with add_place):\n{}", listing(facts, false)) };
+    session(repo, model, &format!("{}{}{}{}{}{}", HOW, COVER, RULE_FIELDS, files, known, COVER_END), facts, budget, &[String::new()])
 }
 
 // ---- what is kept ------------------------------------------------------------------------------
@@ -1514,7 +1593,7 @@ fn pretty(v: &Value) -> String {
     String::from_utf8(out).expect("JSON is UTF-8") + "\n"
 }
 
-const USAGE: &str = "pw discover [--repo DIR] [--lean-dir DIR] [--model M] [--confirm-model M] [--budget 5] [--new] [--only repair|further|new] [--no-controls] [--seed N] [--no-follow] [--no-values] [--apply | --apply-last]";
+const USAGE: &str = "pw discover [--repo DIR] [--lean-dir DIR] [--model M] [--confirm-model M] [--budget 5] [--new] [--only repair|further|new] [--no-controls] [--seed N] [--no-follow] [--no-values] [--no-cover] [--apply | --apply-last]";
 
 pub const HELP: &str = "pw discover: have an agent look after the places of the declared facts
 
@@ -1528,6 +1607,8 @@ pub const HELP: &str = "pw discover: have an agent look after the places of the 
                          only what is declared is looked after. A new fact that is kept is then
                          looked for further, in the same run (one more session)
   --no-follow            do not look further for the places of new facts kept
+  --no-cover             with --new, do not have the documentation files the search reported
+                         nothing from read by one more session
   --no-values            do not look for the places of facts by their value: the parts of the
                          documentation that write a fact's value and are not its places, each
                          shown to a blind reader to say whether it states the fact
@@ -1549,7 +1630,7 @@ pub fn command(args: &[String]) -> R<i32> {
     let (o, rest) = crate::agent_opts(args, USAGE)?;
     let budget = if args.iter().any(|a| a == "--budget") { o.budget } else { 5.0 };
     let (mut want_new, mut only, mut controls, mut seed, mut apply, mut apply_last, mut follow) = (false, None::<String>, true, None::<u64>, false, false, true);
-    let mut by_values = true;
+    let (mut by_values, mut cover) = (true, true);
     for (k, v) in rest {
         let flag = |on: &mut bool, to: bool| if v.is_empty() { *on = to; Ok(()) } else { Err(format!("unknown argument {}; {}", v, USAGE)) };
         match k.as_str() {
@@ -1559,6 +1640,7 @@ pub fn command(args: &[String]) -> R<i32> {
             "--apply-last" => flag(&mut apply_last, true)?,
             "--no-follow" => flag(&mut follow, false)?,
             "--no-values" => flag(&mut by_values, false)?,
+            "--no-cover" => flag(&mut cover, false)?,
             "--only" if ["repair", "further", "new"].contains(&v.as_str()) => only = Some(v),
             "--only" => return Err(format!("--only is one of repair, further, new; {}", USAGE)),
             "--seed" => seed = Some(v.parse::<i64>().map_err(|_| "--seed is a number".to_string())? as u64),
@@ -1584,6 +1666,10 @@ pub fn command(args: &[String]) -> R<i32> {
     if facts.is_empty() && !want_new {
         println!("No facts are declared in {}, so there is nothing to look after. With --new the agent proposes some.", FACTS);
         return Ok(0);
+    }
+    // a long Markdown or reStructuredText file of which no heading can be read: perhaps headings of a kind not read here
+    for (path, text) in doc_files(repo).iter().filter(|(p, t)| (p.ends_with(".md") || p.ends_with(".markdown") || p.ends_with(".rst")) && t.chars().count() > LONG_WHOLE && headings(p, t).is_empty()) {
+        println!("note: {} is {} characters and no heading of it can be read, so a place in it is shown whole to its readers (if it has headings, say how they are written at https://github.com/sugipamo/parallelworld/issues)", path, agent::thousands(text.chars().count()));
     }
     let broken = if !facts.is_empty() && matches!(only, None | Some("repair")) { broken_places(repo, lean_dir, &facts)? } else { vec![] };
     for (name, at, why) in &broken {
@@ -1654,7 +1740,7 @@ pub fn command(args: &[String]) -> R<i32> {
     }
     let (_, added) = merge(&facts, &proposals);
     let mut kept: Vec<(String, String)> = vec![];
-    if !added.is_empty() || (by_values && !facts.is_empty()) {
+    if !added.is_empty() || (by_values && !facts.is_empty()) || (cover && jobs.contains(&"new")) {
         let mut record = repo.join(LOG);
         if !apply {                                      // look, but leave the project's record alone
             record = scratch("pw-discover-").join(LOG);
@@ -1673,35 +1759,63 @@ pub fn command(args: &[String]) -> R<i32> {
             kept = verdicts.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
             failed = failed || unanswered > 0 || runs.iter().any(|r| r.error.is_some());
             println!("\n{} of {} proposed place(s) kept, {} dropped, {} not checked", kept.len(), verdicts.len(), verdicts.len() - kept.len() - unanswered, unanswered);
-            // a new fact taken: where else is it stated? (nothing of it is known that could be hidden as a control)
-            let declared: HashSet<&str> = facts.iter().map(|f| s(f, "name")).collect();
-            // (of the new facts kept, those that are declared by what was kept: one kept place alone does not declare a fact)
-            let fresh: Vec<String> = fin.iter().map(|f| s(f, "name").to_string())
-                .filter(|n| !declared.contains(n.as_str()) && kept.iter().any(|(k, _)| k == n)).collect();
-            if follow && !fresh.is_empty() {
-                let shown: Vec<Value> = fin.iter().filter(|f| fresh.iter().any(|n| n == s(f, "name"))).cloned().collect();
-                println!("\nlooking for further places of the new fact(s) {} with {} (one more session, at most ${}; --no-follow leaves this out)",
-                         fresh.join(", "), model, budget);
-                let (more, run) = further(repo, model, &shown, budget, &[]);
-                println!("   further: {} turns, ${}", run.turns, run.cost);
+        }
+        // the documentation the search reported nothing from: read by one more session, file by file
+        if cover && jobs.contains(&"new") {
+            let docs = uncovered_docs(repo, &fin, &proposals);
+            if !docs.is_empty() {
+                println!("\nthe search reported nothing from {} documentation file(s): {}\nreading them with {} (one more session, at most ${}; --no-cover leaves this out)",
+                         docs.len(), docs.iter().map(|d| d.0.as_str()).collect::<Vec<_>>().join(", "), model, budget);
+                let (more, run) = cover_docs(repo, model, &fin, &docs, budget);
+                println!("   cover: {} turns, ${}", run.turns, run.cost);
                 for problem in &run.problems {
                     failed = true;
-                    println!("   further: INCOMPLETE: {}", problem);
+                    println!("   cover: INCOMPLETE: {}", problem);
                 }
-                let (_, added2) = merge(&fin, &more);
-                if added2.is_empty() {
-                    println!("   no further place of {} proposed", fresh.join(", "));
+                let (_, added4) = merge(&fin, &more);
+                if added4.is_empty() {
+                    println!("   nothing proposed from them");
                 } else {
-                    let (fin2, verdicts2, runs2) = confirm(repo, lean_dir, &fin, &more, &o.second, budget, &record)?;
-                    show_verdicts(&fin, &added2, &verdicts2, &HashMap::new(), &[]);
-                    let unanswered = verdicts2.iter().filter(|v| !v.answered).count();
-                    let kept2: Vec<(String, String)> = verdicts2.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
-                    failed = failed || unanswered > 0 || runs2.iter().any(|r| r.error.is_some());
-                    println!("\n{} of {} further place(s) of the new fact(s) kept, {} dropped, {} not checked", kept2.len(), verdicts2.len(),
-                             verdicts2.len() - kept2.len() - unanswered, unanswered);
-                    kept.extend(kept2);
-                    fin = fin2;
+                    let (fin4, verdicts4, runs4) = confirm(repo, lean_dir, &fin, &more, &o.second, budget, &record)?;
+                    show_verdicts(&fin, &added4, &verdicts4, &HashMap::new(), &more);
+                    let unanswered = verdicts4.iter().filter(|v| !v.answered).count();
+                    let kept4: Vec<(String, String)> = verdicts4.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
+                    failed = failed || unanswered > 0 || runs4.iter().any(|r| r.error.is_some());
+                    println!("\n{} of {} place(s) proposed from those files kept, {} dropped, {} not checked", kept4.len(), verdicts4.len(),
+                             verdicts4.len() - kept4.len() - unanswered, unanswered);
+                    kept.extend(kept4);
+                    fin = fin4;
                 }
+            }
+        }
+        // a new fact taken: where else is it stated? (nothing of it is known that could be hidden as a control)
+        let declared: HashSet<&str> = facts.iter().map(|f| s(f, "name")).collect();
+        // (of the new facts kept, those that are declared by what was kept: one kept place alone does not declare a fact)
+        let fresh: Vec<String> = fin.iter().map(|f| s(f, "name").to_string())
+            .filter(|n| !declared.contains(n.as_str()) && kept.iter().any(|(k, _)| k == n)).collect();
+        if follow && !fresh.is_empty() {
+            let shown: Vec<Value> = fin.iter().filter(|f| fresh.iter().any(|n| n == s(f, "name"))).cloned().collect();
+            println!("\nlooking for further places of the new fact(s) {} with {} (one more session, at most ${}; --no-follow leaves this out)",
+                     fresh.join(", "), model, budget);
+            let (more, run) = further(repo, model, &shown, budget, &[]);
+            println!("   further: {} turns, ${}", run.turns, run.cost);
+            for problem in &run.problems {
+                failed = true;
+                println!("   further: INCOMPLETE: {}", problem);
+            }
+            let (_, added2) = merge(&fin, &more);
+            if added2.is_empty() {
+                println!("   no further place of {} proposed", fresh.join(", "));
+            } else {
+                let (fin2, verdicts2, runs2) = confirm(repo, lean_dir, &fin, &more, &o.second, budget, &record)?;
+                show_verdicts(&fin, &added2, &verdicts2, &HashMap::new(), &[]);
+                let unanswered = verdicts2.iter().filter(|v| !v.answered).count();
+                let kept2: Vec<(String, String)> = verdicts2.iter().filter(|v| v.kept).map(|v| (v.fact.clone(), v.at.clone())).collect();
+                failed = failed || unanswered > 0 || runs2.iter().any(|r| r.error.is_some());
+                println!("\n{} of {} further place(s) of the new fact(s) kept, {} dropped, {} not checked", kept2.len(), verdicts2.len(),
+                         verdicts2.len() - kept2.len() - unanswered, unanswered);
+                kept.extend(kept2);
+                fin = fin2;
             }
         }
         // where the documentation writes a fact's value: a search reads what it chooses to, this looks everywhere

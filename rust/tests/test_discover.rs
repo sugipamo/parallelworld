@@ -205,22 +205,25 @@ fn test_what_the_searching_agent_can_report() {
 fn test_a_long_file_is_named_by_its_part() {
     // A long Markdown or reStructuredText file is not taken whole (every reader would be shown all
     // of it): the section that holds the quote is taken instead; where there is none, the agent is
-    // told to name the part. An .rst section can be named.
+    // told to name the part. An .rst section can be named. A file without headings is taken whole.
     let t = Tmp::new();
     let filler: String = (0..30).map(|i| format!("Section {}\n----------\n\n{}\n\n", i, "Some words about it. ".repeat(40))).collect();
     t.write("how-to.rst", &format!("How to\n======\n\n{}Polling\n-------\n\nThe lock polls every 0.05 seconds.\n\n", filler));
     t.write("told.json", &dumps(&json!([{"name": "poll", "type": "String", "places": ["a.md"]}])));
     t.write("a.md", "Polls every 0.05 seconds.\n");
-    t.write("long.md", &format!("{}Polls every 0.05 seconds, all told.\n", "Some words about it. ".repeat(1200)));
+    t.write("long.md", &format!("{}Polls every 0.05 seconds, all told.\n\n# Later\n\nMore.\n", "Some words about it. ".repeat(1200)));
+    t.write("flat.md", &format!("{}Polls every 0.05 seconds, all told.\n", "Some words about it. ".repeat(1200)));
     let (_, said) = find_session(&env(&[("PW_WORKDIR", &t.s()), ("PW_OUT", &t.j("out.jsonl")), ("PW_DISCOVER_FACTS", &t.j("told.json"))]), &[
         ("add_place", json!({"fact": "poll", "at": "how-to.rst", "value": "\"0.05\"", "quote": "The lock polls every 0.05 seconds."})),
         ("add_place", json!({"fact": "poll", "at": "how-to.rst::Nope", "value": "0.05", "quote": "The lock polls every 0.05 seconds."})),
         ("add_place", json!({"fact": "poll", "at": "how-to.rst::Polling", "value": "\"0.05\"", "quote": "The lock polls every 0.05 seconds."})),
-        ("add_place", json!({"fact": "poll", "at": "long.md", "value": "\"0.05\"", "quote": "Polls every 0.05 seconds, all told."}))]);
+        ("add_place", json!({"fact": "poll", "at": "long.md", "value": "\"0.05\"", "quote": "Polls every 0.05 seconds, all told."})),
+        ("add_place", json!({"fact": "poll", "at": "flat.md", "value": "\"0.05\"", "quote": "Polls every 0.05 seconds, all told."}))]);
     assert_eq!(said[0], json!({"kept": "how-to.rst::Polling"}));            // named whole: the section that holds the quote is taken
     assert!(st(&said[1], "error").contains("has no heading 'Nope'; its headings are ['How to', 'Section 0'"));
     assert!(st(&said[2], "error").contains("already listed"));
     assert!(st(&said[3], "error").contains("too long to be shown whole") && st(&said[3], "error").contains("long.md::PART"));   // no section to take
+    assert_eq!(said[4], json!({"kept": "flat.md"}));                       // no heading at all: nothing smaller to name
 }
 
 // ---- whole runs, with a stand-in for claude --------------------------------------------------------
@@ -646,4 +649,41 @@ fn test_a_value_read_in_thousandths_is_looked_for_as_it_is_written() {
     assert!(r.stdout.contains("1 of 1 place(s) found by value kept") && r.code == 0);
     let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
     assert_eq!(written[0]["places"][2], json!("docs/how-to.rst"));
+}
+
+#[test]
+fn test_documentation_the_search_reported_nothing_from_is_read_by_one_more_session() {
+    // The search for new facts reads what it chooses to. A documentation file that neither a
+    // declared place nor anything it proposed is in is read by one more session, which reports
+    // the places it states, of the facts known or of new ones. A licence, a changelog and a file
+    // too short to state a rule are not given to it.
+    let w = Runs::new();
+    let words = "It is used by many people for many things. ".repeat(10);
+    let repo = w.files(Some(json!([])), &[
+        ("app.py", "POLL = 0.05\n"), ("README.md", "# Thing\n\nIt polls every 0.05 seconds.\n"),
+        ("docs/guide.md", &format!("# Guide\n\n{}\n\n## Polling\n\nThe lock waits 0.05 seconds between attempts.\n", words)),
+        ("LICENSE.md", &format!("# Licence\n\n{}\n", words)), ("CHANGES.md", &format!("# 1.0\n\n{}\n", words)), ("docs/short.md", "# Short\n\nHi.\n")]);
+    let poll = json!({"name": "poll interval", "type": "String", "gloss": "seconds between attempts to take a lock", "places": [
+        {"at": "app.py", "value": "\"0.05\"", "quote": "POLL = 0.05"}, {"at": "README.md", "value": "\"0.05\"", "quote": "It polls every 0.05 seconds."}]});
+    let plan = json!({
+        "new": {"calls": [["new_fact", poll], ["finished", {"searched": "the README and the code"}]]},
+        "cover": {"calls": [["add_place", {"fact": "poll interval", "at": "docs/guide.md::Polling", "value": "\"0.05\"", "quote": "The lock waits 0.05 seconds between attempts."}],
+                            ["finished", {"searched": "docs/guide.md"}]]},
+        "follow": {"lines": [{"started": true}, {"finished": "poll interval"}]},
+        "read": {"app.py": {"object": "\"0.05\"", "quote": "POLL = 0.05"}, "README.md": {"object": "\"0.05\"", "quote": "It polls every 0.05 seconds."},
+                 "docs/guide.md::Polling": {"object": "\"0.05\"", "quote": "The lock waits 0.05 seconds between attempts."}}});
+    let (r, sessions) = w.run(plan.clone(), &["--new", "--apply"]);
+    let cover: Vec<&Value> = sessions.iter().filter(|s| s["job"] == "cover").collect();
+    assert_eq!(cover.len(), 1, "{}", r.stdout);
+    let prompt = st(cover[0], "prompt");
+    assert!(prompt.contains("- docs/guide.md (") && !prompt.contains("LICENSE") && !prompt.contains("CHANGES") && !prompt.contains("short.md") && !prompt.contains("- README.md"), "{}", prompt);
+    assert!(prompt.contains("\"poll interval\" (type String): seconds between attempts to take a lock"), "{}\n----\n{}", prompt, serde_json::to_string(&sessions.iter().map(|s| s.get("replies").cloned()).collect::<Vec<_>>()).unwrap());
+    assert!(r.stdout.contains("the search reported nothing from 1 documentation file(s): docs/guide.md") && r.stdout.contains("1 of 1 place(s) proposed from those files kept"), "{}", r.stdout);
+    let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
+    assert_eq!(written[0]["places"], json!(["app.py", "README.md", "docs/guide.md::Polling"]));
+
+    // nothing left unread, or --no-cover: no such session
+    write(&repo.join("pw-facts.json"), "[]");
+    let (_, sessions) = w.run(plan, &["--new", "--no-cover"]);
+    assert!(sessions.iter().all(|s| s["job"] != "cover"));
 }

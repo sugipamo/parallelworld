@@ -52,26 +52,75 @@ pub fn rst_section(text: &str, title: &str) -> Option<String> {
     Some(lines[start..end.unwrap_or(lines.len())].concat())
 }
 
-pub fn md_section(text: &str, title: &str) -> Option<String> {
-    let heading = regex::Regex::new(r"^(#+)\s+(.*?)\s*#*\s*$").unwrap();
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let (mut fenced, mut start, mut level) = (false, None, 0);
-    for (i, line) in lines.iter().enumerate() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
+/// The headings of a Markdown text: (the line it starts on, its title, its level). Both kinds: a
+/// line starting with `#`s, and a line of text underlined with `=` (level 1) or `-` (level 2).
+/// Not inside a fenced block (``` or ~~~) or front matter (between `---` lines at the top).
+pub fn md_headings(text: &str) -> Vec<(usize, String, usize)> {
+    let atx = regex::Regex::new(r"^ {0,3}(#{1,6})(?:\s+(.*?))?\s*$").unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = vec![];
+    let mut fence: Option<&str> = None;
+    let mut i = 0;
+    if lines.first().map_or(false, |l| l.trim_end() == "---") {
+        i = 1 + lines.iter().skip(1).position(|l| matches!(l.trim_end(), "---" | "...")).map_or(lines.len(), |k| k + 1);
+    }
+    let underline = |l: &str| -> Option<usize> {
+        let t = l.trim();
+        if l.starts_with("    ") || t.is_empty() {
+            None
+        } else if t.chars().all(|c| c == '=') {
+            Some(1)
+        } else if t.chars().all(|c| c == '-') && t.len() >= 2 {
+            Some(2)
+        } else {
+            None
         }
-        if fenced {
+    };
+    while i < lines.len() {
+        let line = lines[i];
+        let t = line.trim_start();
+        if let Some(f) = fence {
+            if t.starts_with(f) {
+                fence = None;
+            }
+            i += 1;
             continue;
         }
-        let Some(m) = heading.captures(line) else { continue };
-        if start.is_none() && m[2].trim() == title.trim() {
-            start = Some(i);
-            level = m[1].len();
-        } else if start.is_some() && m[1].len() <= level {
-            return Some(lines[start.unwrap()..i].concat());
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = Some(&t[..3]);
+            i += 1;
+            continue;
         }
+        if let Some(m) = atx.captures(line) {
+            let title = m.get(2).map_or("", |x| x.as_str());
+            let title = regex::Regex::new(r"\s+#+$").unwrap().replace(title, "").trim().to_string();
+            out.push((i, title, m[1].len()));
+            i += 1;
+            continue;
+        }
+        // a line of text right under a blank line (or the top), underlined
+        let text_line = !t.is_empty() && !line.starts_with("    ") && !["> ", "- ", "* ", "+ ", "|"].iter().any(|p| t.starts_with(p));
+        let after_blank = i == 0 || lines[i - 1].trim().is_empty();
+        if text_line && after_blank && i + 1 < lines.len() {
+            if let Some(level) = underline(lines[i + 1]) {
+                out.push((i, t.trim_end().to_string(), level));
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
     }
-    start.map(|s| lines[s..].concat())
+    out
+}
+
+/// The section of a Markdown text with this title, down to the next heading of its level or above.
+pub fn md_section(text: &str, title: &str) -> Option<String> {
+    let heads = md_headings(text);
+    let k = heads.iter().position(|(_, t, _)| t == title.trim())?;
+    let (start, _, level) = heads[k];
+    let end = heads[k + 1..].iter().find(|(_, _, l)| *l <= level).map(|h| h.0);
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    Some(lines[start..end.unwrap_or(lines.len())].concat())
 }
 
 pub fn json_part(text: &str, keys: &str) -> Option<String> {
@@ -743,5 +792,22 @@ mod rst {
         let inset = "*******************\n Control polling \n*******************\n\nIt waits 0.05 seconds.\n\n   indented\n-------------\n";
         assert_eq!(rst_headings(inset).into_iter().map(|h| h.1).collect::<Vec<_>>(), ["Control polling"]);
         assert!(rst_section(inset, "Control polling").unwrap().contains("It waits 0.05 seconds."));
+    }
+}
+
+#[cfg(test)]
+mod md {
+    use super::*;
+
+    #[test]
+    fn both_kinds_of_heading_are_read_and_not_inside_code_or_front_matter() {
+        let doc = "---\ntitle: x\n---\n\nTool\n====\n\nIntro.\n\nUsage\n-----\n\nRun it.\n\n```\n# not a heading\n```\n\n~~~\nnot\n---\n~~~\n\n| a | b |\n|---|---|\n\n## Options ##\n\nThe poll is 0.05.\n\nFAQ\n===\n\nNone.\n";
+        let heads: Vec<(String, usize)> = md_headings(doc).into_iter().map(|(_, t, l)| (t, l)).collect();
+        assert_eq!(heads, vec![("Tool".into(), 1), ("Usage".into(), 2), ("Options".into(), 2), ("FAQ".into(), 1)]);
+        assert_eq!(md_section(doc, "Options").unwrap(), "## Options ##\n\nThe poll is 0.05.\n\n");
+        assert!(md_section(doc, "Usage").unwrap().starts_with("Usage\n-----\n\nRun it.") && md_section(doc, "Usage").unwrap().ends_with("|---|---|\n\n"));
+        assert!(md_section(doc, "Tool").unwrap().ends_with("The poll is 0.05.\n\n") && md_section(doc, "Nope").is_none());
+        // a line of a paragraph above a rule is not a heading; a rule after a blank line is not an underline
+        assert!(md_headings("Some text\nmore text\n---\n\nend\n\n---\n").is_empty());
     }
 }
