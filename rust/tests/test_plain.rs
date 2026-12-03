@@ -140,3 +140,64 @@ fn test_a_place_listing_part_of_another_fact_may_be_written_within_that_fact() {
     let r = pw_args(&["propagate", "--repo", &t.s()]);
     assert!(r.stdout.contains("tree/approver.json reads as [\"llm\"] and is left to change by hand") && r.stdout.contains("for egress pamo allows, not [\"llm\"]"), "{}{}", r.stdout, r.stderr);
 }
+
+#[test]
+fn test_a_fact_within_another_is_held_to_it() {
+    // A scope inside another (#33): the part's list within the whole's, its number and its date at
+    // most the whole's. What it is held to is what was laid down for the other, or what the other's
+    // places agree on; while the other is not settled, there is nothing to hold it against.
+    let t = Tmp::new();
+    let root = |egress: &str, day: u32, until: &str| t.write("root.json", &format!(r#"{{"egress": {}, "perDay": {}, "until": "{}"}}"#, egress, day, until));
+    let sub = |egress: &str, day: u32, until: &str| t.write("sub.json", &format!(r#"{{"egress": {}, "perDay": {}, "until": "{}"}}"#, egress, day, until));
+    let fact = |name: &str, typ: &str, file: &str, read: Value, within: Option<&str>| {
+        let mut f = json!({"name": name, "type": typ, "places": [{"at": file, "read": read}]});
+        if let Some(w) = within { f["within"] = json!(w); }
+        f
+    };
+    let facts = |extra: Value| -> Vec<Value> {
+        let mut v = vec![
+            fact("egress", "List String", "root.json", json!({"data": "egress", "sort": true}), None),
+            fact("sub egress", "List String", "sub.json", json!({"data": "egress", "sort": true}), Some("egress")),
+            fact("per day", "Nat", "root.json", json!({"data": "perDay", "as": "nat"}), None),
+            fact("sub per day", "Nat", "sub.json", json!({"data": "perDay", "as": "nat"}), Some("per day")),
+            fact("until", "String", "root.json", json!({"data": "until"}), None),
+            fact("sub until", "String", "sub.json", json!({"data": "until"}), Some("until"))];
+        if let Some(o) = extra.as_object() { for (k, x) in o { v[k.parse::<usize>().unwrap()] = with(&v[k.parse::<usize>().unwrap()], x.clone()); } }
+        v
+    };
+    root(r#"["llm", "local"]"#, 20, "2027-03-31");
+    sub(r#"["llm"]"#, 10, "2027-01-31");
+    let (_, got) = states(&t, &facts(json!({})));
+    assert!(["sub egress", "sub per day", "sub until"].iter().all(|n| got[*n]["state"] == "current" && got[*n]["within"] == json!(n.trim_start_matches("sub ").to_string())), "{:?}", got);
+
+    sub(r#"["llm", "web"]"#, 30, "2027-06-30");
+    let (_, got) = states(&t, &facts(json!({})));
+    assert!(["sub egress", "sub per day", "sub until"].iter().all(|n| got[*n]["state"] == "violated"));
+    assert_eq!(got["sub egress"]["not within"], json!({"fact": "egress", "value": r#"["llm", "local"]"#, "outside": ["web"]}));
+    assert_eq!(got["sub per day"]["not within"], json!({"fact": "per day", "value": "20"}));
+    assert_eq!(got["egress"]["state"], "current");                      // the whole is not judged by its parts
+
+    // what was laid down for the other is what it is held to, though its places do not say it yet;
+    // what was laid down for this one has to be within that: if not, it is set aside
+    sub(r#"["llm"]"#, 10, "2027-01-31");
+    let laid = facts(json!({"0": {"instructions": [{"is": ["llm"], "by": "pamo"}]}, "1": {"instructions": [{"is": ["llm", "local"], "by": "boss"}]}}));
+    let (_, got) = states(&t, &laid);
+    assert!(got["egress"]["state"] == "violated" && got["sub egress"]["state"] == "conflict", "{:?}", got["sub egress"]);
+    assert_eq!(got["sub egress"]["instructions"][0]["set aside"], json!([r#"not within egress (["llm"])"#]));
+    let laid = facts(json!({"0": {"instructions": [{"is": ["llm", "local"], "by": "pamo"}]}, "1": {"instructions": [{"is": ["llm"], "by": "boss"}]}}));
+    let (_, got) = states(&t, &laid);
+    assert_eq!(got["sub egress"]["state"], "current");
+
+    // the other not settled: this one waits
+    t.write("root.json", r#"{"egress": ["llm", "local"], "perDay": "many", "until": "2027-03-31"}"#);
+    let (_, got) = states(&t, &facts(json!({})));
+    assert!(got["sub per day"]["state"] == "waits" && got["sub per day"]["waits for"] == json!(["per day is stale"]), "{:?}", got["sub per day"]);
+
+    // what cannot be declared
+    for (bad, says) in [(json!({"1": {"within": "nobody"}}), "which is not declared"), (json!({"3": {"within": "egress"}}), "they have to be the same"),
+                        (json!({"0": {"within": "sub egress"}}), "within itself")] {
+        t.write("pw-facts.json", &dumps(&json!(facts(bad))));
+        let r = pw_args(&["check", "--repo", &t.s()]);
+        assert!(r.stderr.contains(says) || r.stdout.contains(says), "{}{}", r.stdout, r.stderr);
+    }
+}

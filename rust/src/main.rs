@@ -112,7 +112,11 @@ fn show(report: &Value, warn: bool) -> bool {
         println!("{} {:<15} {} fact: {}", mark, state, s(d, "h"), s(d, "fact"));
         let aside: Vec<Value> = list(d, "instructions").into_iter().filter(|i| i.get("set aside").is_some()).collect();
         if !aside.is_empty() {
-            println!("       people's instructions about this cannot both hold. They are set aside until one is withdrawn:");
+            let up = aside.iter().flat_map(|i| list(i, "set aside")).map(|b| show_str(&b)).find(|b| b.starts_with("not within "));
+            match up {
+                Some(why) => println!("       what was laid down for it is {}. It is set aside until one is withdrawn:", why),
+                None => println!("       people's instructions about this cannot both hold. They are set aside until one is withdrawn:"),
+            }
             for i in &aside {
                 let on = if s(i, "on").is_empty() { String::new() } else { format!(" ({})", s(i, "on")) };
                 let words = if s(i, "said").is_empty() { String::new() } else { format!("  \"{}\"", cut(s(i, "said"), 120)) };
@@ -170,7 +174,16 @@ fn show(report: &Value, warn: bool) -> bool {
                 }
             }
         }
-        if state == "violated" {
+        if let Some(not) = d.get("not within") {
+            let out = list(not, "outside");
+            if d.get("value").map_or(false, |v| show_str(v).starts_with('[')) {
+                println!("       its value is not within {} ({}){}", s(not, "fact"), cut(s(not, "value"), 100),
+                         if out.is_empty() { String::new() } else { format!(": {} is not in it", out.iter().map(show_str).collect::<Vec<_>>().join(", ")) });
+            } else {
+                println!("       its value, {}, is more than {} ({}): it has to be at most that", cut(s(d, "value"), 60), s(not, "fact"), cut(s(not, "value"), 100));
+            }
+        }
+        if state == "violated" && d.get("not within").is_none() {
             for line in differences(d) {
                 println!("       {}", line);
             }
@@ -184,7 +197,10 @@ fn show(report: &Value, warn: bool) -> bool {
         match state {
             "waits" => println!("       nothing to hold its places against yet: {}", cut(&list(d, "waits for").iter().map(show_str).collect::<Vec<_>>().join("; "), 200)),
             "violated" if any("differs from the definition") => println!("       a place does not say what the definition gives (verified by Lean): the place, or one of the facts it is defined from, has to change"),
+            "conflict" if list(d, "instructions").iter().any(|i| list(i, "set aside").iter().any(|b| show_str(b).starts_with("not within "))) =>
+                println!("       it, or what {} is held to, has to change: for the people who laid them down", s(d, "within")),
             "conflict" => println!("       which instruction holds is for the people who gave them: take the other out of pw-facts.json"),
+            "violated" if d.get("not within").is_some() => println!("       it goes beyond {}: change its places, or {}", s(d, "within"), s(d, "within")),
             "violated" if any("against") => println!("       a place does not say what was laid down: change the place, or have the instruction withdrawn"),
             "violated" if any("not in the whole") => println!("       a place lists something the others do not have; which one is right is for a person to say"),
             "violated" => println!("       the places do not say the same thing; which one is right is for a person to say"),

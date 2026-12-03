@@ -49,6 +49,8 @@ pub struct Fact {
     pub places: Vec<Place>,
     pub instructions: Vec<Map<String, Value>>,
     pub defined: Option<Value>,
+    /// the fact whose value this one's is within: a part of its list, or at most its number (#33)
+    pub within: Option<String>,
 }
 
 #[derive(Default)]
@@ -378,6 +380,7 @@ impl Fact {
             places,
             instructions: f.get("instructions").and_then(Value::as_array).into_iter().flatten().filter_map(|i| i.as_object().cloned()).collect(),
             defined: f.get("defined").filter(|d| !d.is_null()).cloned(),
+            within: f.get("within").and_then(Value::as_str).map(String::from),
         }
     }
 }
@@ -391,7 +394,7 @@ impl State {
 
 /// Declare that the listed places all state the same fact (pw/kernel.py claim_fact). `places`
 /// are "path", or {"at", "reader"?, "some"?} with the reader in the form the record keeps.
-pub fn claim_fact(st: &mut State, judge: &Judge, name: &str, typ: &str, places: &[Value], gloss: &str, instructions: &[Value], defined: Option<&Value>) -> R<String> {
+pub fn claim_fact(st: &mut State, judge: &Judge, name: &str, typ: &str, places: &[Value], gloss: &str, instructions: &[Value], defined: Option<&Value>, within: Option<&str>) -> R<String> {
     let typ = norm(typ);
     judge.gate.screen(&typ).map_err(gate_err)?;
     let places: Vec<Place> = places.iter().map(|p| match p {
@@ -464,7 +467,11 @@ pub fn claim_fact(st: &mut State, judge: &Judge, name: &str, typ: &str, places: 
         places,
         instructions: said,
         defined,
+        within: within.map(String::from),
     };
+    if fact.within.as_deref() == Some(name) {
+        return Err(format!("{} is within itself", name));
+    }
     claim(st, &fact);
     Ok(fact.h)
 }
@@ -705,14 +712,14 @@ pub fn declared(path: &Path) -> R<Vec<Fact>> {
         let fname = fname.ok_or_else(|| format!("{}: a fact is an object with a \"name\"", what))?;
         let typ = d.get("type").and_then(Value::as_str).filter(|x| !x.trim().is_empty()).ok_or_else(|| format!("{}: it needs a \"type\", the Lean type of its value: String, Nat, Int, List String, List Nat", what))?;
         let places = d.get("places").and_then(Value::as_array).filter(|p| !p.is_empty()).ok_or_else(|| format!("{}: it needs \"places\", the list of places that state it", what))?;
-        let unknown: Vec<&String> = d.as_object().unwrap().keys().filter(|k| !["name", "type", "gloss", "places", "instructions", "defined", "value"].contains(&k.as_str())).collect();
+        let unknown: Vec<&String> = d.as_object().unwrap().keys().filter(|k| !["name", "type", "gloss", "places", "instructions", "defined", "within", "value"].contains(&k.as_str())).collect();
         if d.get("value").is_some() {
             return Err(format!("{}: \"value\" is no longer read; say whose instruction it is: \"instructions\": [{{\"is\": ..., \"by\": ...}}]", fname));
         }
         if !unknown.is_empty() {
             let mut unknown = unknown;
             unknown.sort();
-            return Err(format!("{}: unknown keys {}; a fact has name, type, places and optionally gloss, instructions, defined", what, pylist(&unknown)));
+            return Err(format!("{}: unknown keys {}; a fact has name, type, places and optionally gloss, instructions, defined, within", what, pylist(&unknown)));
         }
         if out.iter().any(|f| f.name == fname) {
             return Err(format!("{}: {} is declared more than once; a fact is declared once, with all its places", name, fname));
@@ -789,7 +796,33 @@ pub fn declared(path: &Path) -> R<Vec<Fact>> {
             places: ps,
             instructions,
             defined: d.get("defined").cloned(),
+            within: match d.get("within") {
+                None => None,
+                Some(Value::String(w)) if !w.trim().is_empty() => Some(w.clone()),
+                Some(_) => return Err(format!("{}: \"within\" is the name of the fact whose value this one's is within", fname)),
+            },
         });
+    }
+    // a fact within another: the other is declared, of the same type, one that can be compared so,
+    // and nothing is, however indirectly, within itself
+    for f in &out {
+        let Some(w) = &f.within else { continue };
+        let Some(up) = out.iter().find(|g| g.name == *w) else {
+            return Err(format!("{} is within '{}', which is not declared", f.name, w));
+        };
+        if up.typ != f.typ {
+            return Err(format!("{} is within '{}', but its type is {} and that one's is {}: they have to be the same", f.name, w, f.typ, up.typ));
+        }
+        if !within_type(&f.typ) {
+            return Err(format!("{}: a fact can be within another if it is a list (a part of it) or a Nat, Int or String (at most it; a String in the order of its characters, as ISO dates are), not a {}", f.name, f.typ));
+        }
+        let (mut at, mut seen) = (Some(w.clone()), HashSet::new());
+        while let Some(x) = at {
+            if x == f.name || !seen.insert(x.clone()) {
+                return Err(format!("{} is within itself, through {}", f.name, w));
+            }
+            at = out.iter().find(|g| g.name == x).and_then(|g| g.within.clone());
+        }
     }
     // a definition has to make sense before anything is judged
     let shape = |n: &str| format!("{}: a definition is {{\"from\": [names of facts], \"as\": a Lean function of their values}}", n);
@@ -868,6 +901,9 @@ impl Fact {
         }
         if let Some(d) = &self.defined {
             f.insert("defined".into(), d.clone());
+        }
+        if let Some(w) = &self.within {
+            f.insert("within".into(), json!(w));
         }
         Value::Object(f)
     }
@@ -1084,6 +1120,36 @@ fn settle(st: &mut State, judge: &Judge, h: &str, guards: &[String], lean: &str)
     (verdict, new)
 }
 
+/// Whether a fact can be within another of its type: a list (a part), or a value with an order.
+pub fn within_type(typ: &str) -> bool {
+    typ.starts_with("List ") || ["Nat", "Int", "String"].contains(&typ)
+}
+
+/// The proposition that `part` is within `whole`: every entry of it an entry of the whole list, or
+/// at most the whole (strings in the order of their characters).
+fn bounded(st: &mut State, judge: &Judge, h: &str, typ: &str, guards: &[String], part: &str, whole: &str) -> (Said, bool) {
+    if typ.starts_with("List ") {
+        return contained(st, judge, h, typ, guards, part, whole);
+    }
+    if !judge.always {
+        match (written(typ, part), written(typ, whole)) {
+            (Some(Value::String(a)), Some(Value::String(b))) => return (Some(if a <= b { "holds" } else { "not" }), false),
+            (Some(a), Some(b)) if a.as_i64().is_some() && b.as_i64().is_some() => return (Some(if a.as_i64() <= b.as_i64() { "holds" } else { "not" }), false),
+            (Some(a), Some(b)) if a.as_u64().is_some() && b.as_u64().is_some() => return (Some(if a.as_u64() <= b.as_u64() { "holds" } else { "not" }), false),
+            _ => {}
+        }
+    }
+    settle(st, judge, h, guards, &format!("((({}) : {}) ≤ (({}) : {}))", part, typ, whole, typ))
+}
+
+fn whole_indices(places: &[Map<String, Value>]) -> Vec<usize> {
+    (0..places.len()).filter(|i| !places[*i].contains_key("some")).collect()
+}
+
+fn whole_guards(places: &[Map<String, Value>], whole: &[usize]) -> Vec<String> {
+    whole.iter().map(|i| places[*i]["m"].as_str().unwrap_or("").to_string()).collect()
+}
+
 fn outside(part: &str, whole: &str) -> Vec<Value> {
     let (Ok(Value::Array(a)), Ok(Value::Array(b))) = (serde_json::from_str::<Value>(part), serde_json::from_str::<Value>(whole)) else { return vec![] };
     let mut out: Vec<Value> = a.into_iter().filter(|x| !b.contains(x)).collect();
@@ -1105,7 +1171,7 @@ fn view<'a>(st: &'a State, m: &str, asked: &str) -> Option<(&'a Model, &'a Who)>
 /// What a fact a definition builds on is settled as: (name, type, value), or why it is not.
 pub type Given = (String, String, Result<String, String>);
 
-pub fn recheck_fact(st: &mut State, judge: &Judge, fact: &Fact, cwd: &Path, given: Option<&[Given]>) -> R<Value> {
+pub fn recheck_fact(st: &mut State, judge: &Judge, fact: &Fact, cwd: &Path, given: Option<&[Given]>, bound: Option<&Given>) -> R<Value> {
     let h = &fact.h;
     let mut reread = false;
     let asked_of = |p: &Place| if p.some { sha(&[&fact.asked, "some"]) } else { fact.asked.clone() };
@@ -1226,6 +1292,15 @@ pub fn recheck_fact(st: &mut State, judge: &Judge, fact: &Fact, cwd: &Path, give
                     let by = said[other]["by"].clone();
                     said[i].entry("set aside").or_insert_with(|| json!([])).as_array_mut().unwrap().push(by);
                 }
+            }
+        }
+    }
+    // what is laid down for a fact within another has to be within what that one is settled as
+    if let Some((up, _, Ok(whole))) = bound {
+        for i in said.iter_mut() {
+            let is = s(&Value::Object(i.clone()), "is").to_string();
+            if bounded(st, judge, h, &fact.typ, &[], &is, whole).0 == Some("not") {
+                i.entry("set aside").or_insert_with(|| json!([])).as_array_mut().unwrap().push(json!(format!("not within {} ({})", up, whole)));
             }
         }
     }
@@ -1358,6 +1433,36 @@ pub fn recheck_fact(st: &mut State, judge: &Judge, fact: &Fact, cwd: &Path, give
             entry.insert("value".into(), json!(terms[0]));
         }
     }
+    // a fact within another: what it is settled as has to be within what that one is settled as;
+    // while that one is not settled, there is nothing to hold it against
+    if let Some((up, _, whole)) = bound {
+        entry.insert("within".into(), json!(up));
+        match whole {
+            Err(why) if unread.is_empty() && ["current", "re-established"].contains(&state.as_str()) => {
+                state = "waits".into();
+                entry.insert("state".into(), json!(state));
+                entry.insert("waits for".into(), json!([format!("{} {}", up, why)]));
+            }
+            Ok(whole) if ["current", "re-established"].contains(&state.as_str()) => {
+                if let Some(v) = entry.get("value").and_then(Value::as_str).map(String::from) {
+                    let guards: Vec<String> = whole_guards(&places, &whole_indices(&places));
+                    let (verdict, _) = bounded(st, judge, h, &fact.typ, &guards, &v, whole);
+                    if verdict != Some("holds") {
+                        let mut not = Map::new();
+                        not.insert("fact".into(), json!(up));
+                        not.insert("value".into(), json!(whole));
+                        if fact.typ.starts_with("List ") {
+                            not.insert("outside".into(), json!(outside(&v, whole)));
+                        }
+                        entry.insert("not within".into(), Value::Object(not));
+                        state = if verdict == Some("not") { "violated" } else if verdict == Some("contested") { "contested" } else { "uncovered" }.into();
+                        entry.insert("state".into(), json!(state));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     if usable.len() < said.len() && unread.is_empty() {
         entry.insert("without the instructions set aside".into(), json!(state));
         state = "conflict".into();
@@ -1474,7 +1579,27 @@ pub fn recheck(st: &mut State, judge: &Judge, facts: &[Fact], cwd: &Path) -> R<V
             }
             given = Some(g);
         }
-        let d = recheck_fact(st, judge, f, cwd, given.as_deref())?;
+        let mut bound: Option<Given> = None;
+        if let Some(name) = &f.within {
+            bound = Some(match facts.iter().find(|x| x.name == *name) {
+                None => (name.clone(), String::new(), Err("is not declared".to_string())),
+                Some(up) if up.h == f.h || above.contains(&up.h) => (name.clone(), String::new(), Err("is within itself".to_string())),
+                Some(up) => {
+                    let mut a = above.to_vec();
+                    a.push(f.h.clone());
+                    let e = entry(st, judge, facts, cwd, up, &a, done)?;
+                    // what that one is held to: what a person laid down for it, or else what its places agree on
+                    let settled = ["current", "re-established"].contains(&s(&e, "state"));
+                    let laid = e.get("instructions").and_then(Value::as_array).cloned().unwrap_or_default().into_iter().find(|i| i.get("set aside").is_none()).map(|i| s(&i, "is").to_string());
+                    (name.clone(), up.typ.clone(), match (laid, e.get("value").and_then(Value::as_str)) {
+                        (Some(v), _) => Ok(v),
+                        (None, Some(v)) if settled => Ok(v.to_string()),
+                        _ => Err(format!("is {}", s(&e, "state"))),
+                    })
+                }
+            });
+        }
+        let d = recheck_fact(st, judge, f, cwd, given.as_deref(), bound.as_ref())?;
         done.insert(f.h.clone(), d.clone());
         Ok(d)
     }

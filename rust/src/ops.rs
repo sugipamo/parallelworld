@@ -81,7 +81,8 @@ pub fn kernel() -> i32 {
         let reader_said = |res: Result<Value, kernel::Told>, said: &mut Option<(String, String)>| res.map_err(|(k, e)| { *said = Some((k.to_string(), e)); String::new() });
         Ok(match s(r, "op") {
             "claim" => json!({ "h": kernel::claim_fact(st, &judge, s(r, "name"), s(r, "type"), r["places"].as_array().map(Vec::as_slice).unwrap_or(&[]),
-                                                    s(r, "gloss"), r["instructions"].as_array().map(Vec::as_slice).unwrap_or(&[]), r.get("defined"))? }),
+                                                    s(r, "gloss"), r["instructions"].as_array().map(Vec::as_slice).unwrap_or(&[]), r.get("defined"),
+                                                    r.get("within").and_then(Value::as_str))? }),
             "sync" => {
                 let path = Path::new(s(r, "path"));
                 let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("pw-facts.json").to_string();

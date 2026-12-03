@@ -426,7 +426,7 @@ fn run_session(lean_dir: &Path, model: &str, budget: f64, number: usize, batch: 
         let ext = Path::new(s(&tv, "place").split("::").next().unwrap_or("")).extension().and_then(|e| e.to_str()).map(|e| format!(".{}", e)).unwrap_or(".txt".into());
         let name = format!("passage{}{}", i, ext);
         let _ = std::fs::write(work.join(&name), s(&tv, "text"));
-        let h = kernel::with_record(&db, "calibrate", |st| kernel::claim_fact(st, &judge, &format!("trial {}", i), s(&tv, "type"), &[json!(name)], s(&tv, "asked"), &[], None));
+        let h = kernel::with_record(&db, "calibrate", |st| kernel::claim_fact(st, &judge, &format!("trial {}", i), s(&tv, "type"), &[json!(name)], s(&tv, "asked"), &[], None, None));
         let Ok(h) = h else { continue };
         t.insert("h".into(), json!(h));
         let around = t.remove("around").and_then(|a| a.as_str().map(String::from));
