@@ -117,3 +117,26 @@ fn test_a_partial_place_with_an_entry_of_its_own_is_named() {
     let (_, out) = check_run(&t.s(), &t.j("pw-log.jsonl"), warn()).unwrap();
     assert!(out.contains("not among the entries the other places state: bogus") && !two.is_empty());
 }
+
+#[test]
+fn test_a_place_listing_part_of_another_fact_may_be_written_within_that_fact() {
+    // In a tree of scopes, the middle one lists part of the scope above it and is the whole of its
+    // own: writing what was laid down for its own fact into it is taken where the fact above is
+    // judged no worse, its whole still holding all it lists (#32); not where it would list more.
+    let t = Tmp::new();
+    t.write("tree/root.json", r#"{"egress": ["llm", "localmodel-2b"]}"#);
+    t.write("tree/approver.json", r#"{"egress": ["llm"]}"#);
+    t.write("tree/brief.json", r#"{"egress": ["llm"]}"#);
+    let facts = json!([
+        {"name": "egress pamo allows", "type": "List String", "places": [
+            {"at": "tree/root.json", "read": {"data": "egress"}}, {"at": "tree/approver.json", "read": {"data": "egress"}, "some": true}]},
+        {"name": "egress the approver allows", "type": "List String", "instructions": [{"is": ["llm", "localmodel-2b"], "by": "pamo"}],
+         "places": [{"at": "tree/approver.json", "read": {"data": "egress"}}, {"at": "tree/brief.json", "read": {"data": "egress"}}]}]);
+    t.write("pw-facts.json", &dumps(&facts));
+    let r = pw_args(&["propagate", "--repo", &t.s()]);
+    assert!(r.stdout.contains("egress the approver allows: tree/approver.json  [\"llm\"] -> [\"llm\", \"localmodel-2b\"]") && !r.stdout.contains("by hand"), "{}{}", r.stdout, r.stderr);
+
+    t.write("tree/root.json", r#"{"egress": ["llm"]}"#);
+    let r = pw_args(&["propagate", "--repo", &t.s()]);
+    assert!(r.stdout.contains("tree/approver.json reads as [\"llm\"] and is left to change by hand") && r.stdout.contains("for egress pamo allows, not [\"llm\"]"), "{}{}", r.stdout, r.stderr);
+}

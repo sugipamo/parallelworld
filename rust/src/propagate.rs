@@ -8,7 +8,8 @@
 //!   - Any other place is listed as left to change by hand; or, with --agent, an agent is asked for
 //!     the new text of that place (shown the passage and the value, with no access to any file).
 //!     What it proposes is taken only if it is an edit and not a rewrite, no other declared place
-//!     of that file reads differently afterwards, and the place, read again, gives the value: by
+//!     of that file reads differently afterwards (or only so that its fact is judged no worse),
+//!     and the place, read again, gives the value: by
 //!     its pattern, or by a blind reader shown the new text and not told what to expect.
 //!
 //! Nothing is written without --apply. --suppose tries a value nobody has laid down: it is held
@@ -214,9 +215,28 @@ fn read_back(db: &Path, lean_dir: &Path, files: &Path, wanted: &[(String, String
     Ok((read, events, (cost * 100.0).round() / 100.0))
 }
 
-/// That no other place declared in the file reads differently in `new` than in `old` (one that
-/// could not be read before is not held to it).
-fn unchanged_elsewhere(st: &kernel::State, declared: &[(String, Value)], path: &str, h: &str, at: &str, old: &str, new: &str, to: &str) -> R<()> {
+/// What each fact is held to as a whole: what a person laid down where that holds, or else the
+/// value its places agree on.
+fn wholes(report: &Value) -> HashMap<String, String> {
+    list(report, "decisions").iter().filter_map(|d| {
+        let said = list(d, "instructions");
+        let laid = said.first().filter(|_| said.iter().all(|i| i.get("set aside").is_none())).map(|i| s(i, "is").to_string());
+        laid.or_else(|| d.get("value").and_then(Value::as_str).map(String::from)).map(|w| (s(d, "h").to_string(), w))
+    }).collect()
+}
+
+/// That a place of another fact may read `after` once the file is edited: as before, or, where its
+/// fact is held to a value, within that value (a place listing some entries) or that value (a
+/// place stating the whole). Its fact is then judged no worse than before (#32).
+fn no_worse(p: &Value, oh: &str, before: &str, after: &str, wholes: &HashMap<String, String>) -> bool {
+    let some = p.get("some").and_then(Value::as_bool).unwrap_or(false);
+    let sorts = p.get("reader").map_or(false, |r| r.get("sort").and_then(Value::as_bool).unwrap_or(false));
+    after == before || wholes.get(oh).map_or(false, |w| same(after, w, some) || (sorts && same(after, w, true) && same(w, after, true)))
+}
+
+/// That no other place declared in the file reads differently in `new` than in `old`, or only so
+/// that its fact is judged no worse (one that could not be read before is not held to it).
+fn unchanged_elsewhere(st: &kernel::State, declared: &[(String, Value)], wholes: &HashMap<String, String>, path: &str, h: &str, at: &str, old: &str, new: &str, to: &str) -> R<()> {
     for (oh, p) in declared {
         if s(p, "at").split("::").next() != Some(path) || (oh == h && s(p, "at") == at) {
             continue;
@@ -226,7 +246,7 @@ fn unchanged_elsewhere(st: &kernel::State, declared: &[(String, Value)], path: &
         let Ok(before) = compute(rd, &read_text(old, s(p, "at"))) else { continue };
         let after = compute(rd, &read_text(new, s(p, "at"))).map_err(|e| format!("afterwards {} could no longer be read for {}: {}", s(p, "at"), name, e))?;
         // (another place of the same fact may come to say the new value too: it is against it as well)
-        if after != before && !(oh == h && same(&after, to, false)) {
+        if !no_worse(p, oh, &before, &after, wholes) && !(oh == h && same(&after, to, false)) {
             return Err(format!("afterwards {} would read as {} for {}, not {}", s(p, "at"), after.chars().take(60).collect::<String>(), name, before.chars().take(60).collect::<String>()));
         }
     }
@@ -263,6 +283,7 @@ pub fn plan(repo: &Path, lean_dir: &Path, facts: &[Value], suppose: &Map<String,
     let judge = Judge { always: false, gate: Gate::new(lean_dir.to_path_buf()) };
     let report = agent::recheck(repo, &db, &work.join("pw-facts.json"), &judge, "propagate")?;
     let st = kernel::replay(&db)?;
+    let whole = wholes(&report);
     let mut texts: BTreeMap<String, (String, String)> = BTreeMap::new();
     let text_of = |path: &str, texts: &mut BTreeMap<String, (String, String)>| -> String {
         texts.entry(path.to_string()).or_insert_with(|| { let t = std::fs::read_to_string(repo.join(path)).unwrap_or_default(); (t.clone(), t) }).1.clone()
@@ -316,7 +337,7 @@ pub fn plan(repo: &Path, lean_dir: &Path, facts: &[Value], suppose: &Map<String,
                 let now = text_of(&path, &mut texts);
                 let part = part_of(&now, s(&p, "at")).filter(|x| now.matches(x.as_str()).count() == 1).ok_or("the part cannot be pointed at in the file as text")?;
                 let new = now.replacen(&part, &if s(rd, "language") == "pattern" && rd.get("find").and_then(Value::as_str).is_some() { text::write_pattern(rd, &part, to)? } else { text::write_value(rd, &part, to)? }, 1);
-                unchanged_elsewhere(&st, &declared, &path, s(&d, "h"), s(&p, "at"), &now, &new, to)?;
+                unchanged_elsewhere(&st, &declared, &whole, &path, s(&d, "h"), s(&p, "at"), &now, &new, to)?;
                 Ok(new)
             })();
             match tried {
@@ -413,7 +434,7 @@ pub fn plan(repo: &Path, lean_dir: &Path, facts: &[Value], suppose: &Map<String,
                             if let Some(rd) = p.get("reader").filter(|r| !r.is_null()) {
                                 let Ok(before) = compute(rd, &read_text(&text, s(p, "at"))) else { continue };       // (it could not be read before either)
                                 let after = compute(rd, &read_text(&new, s(p, "at"))).map_err(|e| format!("afterwards {} could no longer be read for {}: {}", s(p, "at"), name, e))?;
-                                if after != before {
+                                if !no_worse(p, h, &before, &after, &whole) {
                                     return Err(format!("afterwards {} would read as {} for {}, not {}", s(p, "at"), after.chars().take(60).collect::<String>(), name, before.chars().take(60).collect::<String>()));
                                 }
                             } else {
