@@ -208,7 +208,7 @@ pub fn read_rust(rd: &Value, text: &str) -> R<Lit> {
     }
     let lit = take_rust(rd, name, &found)?;
     match &lit {
-        Lit::Many(v) if v.is_empty() => Err(hint(format!("nothing is found in {} here", pyrepr(name)))),
+        Lit::Many(v) if v.is_empty() && s(rd, "take") != "value" => Err(hint(format!("nothing is found in {} here", pyrepr(name)))),
         _ => Ok(lit),
     }
 }

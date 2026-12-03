@@ -550,6 +550,15 @@ pub fn lit_term(rd: &Value, lit: Lit) -> R<String> {
     }
 }
 
+/// A value written out in the file (a JSON array, a list literal): written empty, `[]`, it is the
+/// empty list, which says that nothing is listed; a search that finds nothing is another matter.
+pub fn written_term(rd: &Value, lit: Lit) -> R<String> {
+    match lit {
+        Lit::Many(vs) if vs.is_empty() => Ok("[]".into()),
+        other => lit_term(rd, other),
+    }
+}
+
 pub fn dedent(text: &str) -> String {
     let lead = |l: &str| l.chars().take_while(|c| *c == ' ' || *c == '\t').collect::<String>();
     let mut common: Option<String> = None;
@@ -651,11 +660,11 @@ fn read_python(rd: &Value, text: &str) -> R<String> {
         if given.len() != 1 {
             return Err(format!("the call does not pass {}", keyword));
         }
-        return lit_term(rd, literal(given[0], &format!("{} of {}", keyword, call))?);
+        return written_term(rd, literal(given[0], &format!("{} of {}", keyword, call))?);
     }
     let assigned = assigned.ok_or("the place is not one assignment; name it as path::NAME")?;
     match take {
-        "value" => lit_term(rd, literal(assigned, "what is assigned")?),
+        "value" => written_term(rd, literal(assigned, "what is assigned")?),
         "keys" => {
             let Expr::Dict(d) = assigned else { return Err("what is assigned is not a dictionary written out".into()) };
             let mut keys = vec![];
@@ -758,7 +767,7 @@ pub fn read_data(rd: &Value, text: &str) -> R<String> {
         return Err(format!("{} is found {} times; it has to be exactly one", path, nodes.len()));
     }
     match nodes.into_iter().next().unwrap() {
-        Value::Array(a) => lit_term(rd, Lit::Many(a)),
+        Value::Array(a) => written_term(rd, Lit::Many(a)),
         other => lit_term(rd, Lit::One(other)),
     }
 }
@@ -770,7 +779,7 @@ pub fn compute(rd: &Value, text: &str) -> R<String> {
         Some("python") => read_python(rd, text),
         Some("data") => read_data(rd, text),
         Some("table") => crate::structured::read_table(rd, text).and_then(|l| lit_term(rd, l)),
-        Some("rust") => crate::structured::read_rust(rd, text).and_then(|l| lit_term(rd, l)),
+        Some("rust") => crate::structured::read_rust(rd, text).and_then(|l| written_term(rd, l)),
         other => Err(format!("no way to read a place by {}; the record may come from another version", other.map(pyrepr).unwrap_or_else(|| "None".into()))),
     }
 }
@@ -809,5 +818,28 @@ mod md {
         assert!(md_section(doc, "Tool").unwrap().ends_with("The poll is 0.05.\n\n") && md_section(doc, "Nope").is_none());
         // a line of a paragraph above a rule is not a heading; a rule after a blank line is not an underline
         assert!(md_headings("Some text\nmore text\n---\n\nend\n\n---\n").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod empty {
+    use super::*;
+
+    fn read(read: Value, at: &str, text: &str) -> R<String> {
+        compute(&reader(&read, at).unwrap(), text)
+    }
+
+    #[test]
+    fn a_list_written_empty_is_the_empty_list_and_a_search_finding_nothing_is_not() {
+        // "nothing is allowed" is a value people write: [] in JSON, in a Python or Rust literal (#31)
+        assert_eq!(read(json!({"data": "p.egress", "sort": true}), "root.json", r#"{"p": {"egress": []}}"#).unwrap(), "[]");
+        assert_eq!(read(json!({"python": "value"}), "conf.py::ALLOWED", "ALLOWED = []\n").unwrap(), "[]");
+        assert_eq!(read(json!({"rust": "value", "item": "ALLOWED"}), "src/lib.rs", "const ALLOWED: [&str; 0] = [];\n").unwrap(), "[]");
+        assert_eq!(read(json!({"data": "p.egress"}), "root.json", r#"{"p": {"egress": ["llm"]}}"#).unwrap(), r#"["llm"]"#);
+        // a search that finds nothing says the place is no longer read as declared
+        assert!(read(json!({"as": "string", "find_all": r#""(\w+)""#}), "conf.py", "ALLOWED = []\n").is_err());
+        assert!(read(json!({"data": "p.*.egress"}), "root.json", r#"{"p": {}}"#).is_err());
+        assert!(read(json!({"data": "p", "keys": true}), "root.json", r#"{"p": {}}"#).is_err());
+        assert!(read(json!({"rust": "names", "item": "Mode"}), "src/lib.rs", "enum Mode {}\n").is_err());
     }
 }
