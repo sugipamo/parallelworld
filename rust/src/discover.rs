@@ -280,6 +280,24 @@ line per rule.
 Rules:
 "#;
 
+const SAME: &str = r#"
+Task. Each rule below is listed with the places reported to state it, and how each is read. A
+place can write the same value for another thing: the same exit status for another condition, the
+same number as the limit of another quantity (bytes read rather than claims held), the same word
+for another option, a test that exercises another path. Such a place agrees with the others today
+and would make the check wrong the day either thing changes.
+For each rule, open every place and see what the value is for there: in code, the condition around
+it, what it is passed to, the name it is given and the comment by it; in prose, the sentence
+around it. Compare that with the rule as its description says it and with the other places.
+For each place whose value is for another thing, call `not_this_rule(fact, at, why)`, saying in
+`why` what the value is for there. Do not report a place for being worded otherwise, for stating
+only part of a list, or for stating the rule as one case among others it also covers. Where every
+place states the rule, report nothing for it. Call `finished(fact, searched)` for each rule, and
+reply with one line per rule.
+
+Rules:
+"#;
+
 const COVER_END: &str = r#"
 When you have read them, call `finished("", searched)` naming the files you read, whether or not
 you found anything, and reply with one line per rule you reported.
@@ -755,6 +773,9 @@ may equal `old` when only the pattern has to change."#;
 const GONE: &str = r#"Say that a declared place cannot be repaired because the project no longer makes that
 statement there or anywhere it moved to. `why` says what happened to it."#;
 
+const NOT_THIS_RULE: &str = r#"Say that a place listed for a rule writes the same value for another thing (another
+condition, another quantity, another option). `why` says what the value is for there."#;
+
 const NEW_FACT: &str = r#"Report a thing stated in two or more places that is not declared yet. Each place is
 {"at": ..., "value": ..., "quote": ...} plus, for code and configuration, "find" or
 "find_all" and "kind" (and "within", "rewrite" where needed) or "structure", and "some": true for a place
@@ -808,6 +829,7 @@ pub fn find_tools() -> Value {
         tool("add_place", ADD_PLACE, add),
         tool("replace_place", REPLACE_PLACE, replace),
         tool("gone", GONE, vec![("fact", text(), true), ("old", text(), true), ("why", text(), true)]),
+        tool("not_this_rule", NOT_THIS_RULE, vec![("fact", text(), true), ("at", text(), true), ("why", text(), true)]),
         tool("new_fact", NEW_FACT, vec![("name", text(), true), ("type", text(), true), ("gloss", text(), true),
                                         ("places", json!({ "items": { "additionalProperties": true, "type": "object" }, "type": "array" }), true)]),
     ])
@@ -890,6 +912,7 @@ pub fn call_find(name: &str, args: &Value) -> Value {
         "add_place" => &["fact", "at", "value", "quote"],
         "replace_place" => &["fact", "old", "at", "value", "quote"],
         "gone" => &["fact", "old", "why"],
+        "not_this_rule" => &["fact", "at", "why"],
         "new_fact" => &["name", "type", "gloss", "places"],
         other => return error(format!("ValueError: no tool {}", other)),
     };
@@ -963,6 +986,18 @@ pub fn call_find(name: &str, args: &Value) -> Value {
             place["some"] = json!(some);
             note(&json!({ "replace": { "fact": fact, "old": old }, "place": place }));
             json!({ "kept": format!("{} -> {}", old, at) })
+        }
+        "not_this_rule" => {
+            let Some(f) = facts.get(&fact) else { return unknown(facts) };
+            let (at, why) = (arg("at"), arg("why"));
+            if !places_of(f).contains(&at) {
+                return error(format!("{} is not listed for this fact", at));
+            }
+            if why.trim().is_empty() {
+                return error("say what the value is for there");
+            }
+            note(&json!({ "other": { "fact": fact, "at": at, "why": cut(&norm(&why), 400) } }));
+            json!({ "noted": at })
         }
         "gone" => {
             let Some(f) = facts.get(&fact) else { return unknown(facts) };
@@ -1062,10 +1097,11 @@ fn session(repo: &Path, model: &str, prompt: &str, facts: &[Value], budget: f64,
     let _ = write_json(&known, &json!(facts));
     let env = [("PW_TOOLS", "find".to_string()), ("PW_OUT", out.display().to_string()), ("PW_WORKDIR", repo.display().to_string()),
                ("PW_DISCOVER_FACTS", known.display().to_string())];
-    let (info, raw) = agent::session_reading(prompt, model, budget, &env, &["add_place", "new_fact", "replace_place", "gone", "finished"], Some(repo), &["Read", "Grep", "Glob"]);
+    let tools: &[&str] = if prompt.contains(SAME.trim_start().lines().next().unwrap()) { &["not_this_rule", "finished"] } else { &["add_place", "new_fact", "replace_place", "gone", "finished"] };
+    let (info, raw) = agent::session_reading(prompt, model, budget, &env, tools, Some(repo), &["Read", "Grep", "Glob"]);
     let lines: Vec<Value> = std::fs::read_to_string(&out).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let _ = std::fs::remove_dir_all(&work);
-    let proposals: Vec<Value> = lines.iter().filter(|x| ["fact", "new", "replace", "gone"].iter().any(|k| x.get(*k).is_some())).cloned().collect();
+    let proposals: Vec<Value> = lines.iter().filter(|x| ["fact", "new", "replace", "gone", "other"].iter().any(|k| x.get(*k).is_some())).cloned().collect();
     let done: HashSet<String> = lines.iter().filter_map(|x| x.get("finished").map(|f| f.as_str().unwrap_or("").to_string())).collect();
     let mut run = Search { problems: vec![], turns: "None".into(), cost: "None".into(), controls: vec![] };
     if !lines.iter().any(|x| x.get("started").is_some()) {
@@ -1218,6 +1254,22 @@ fn ways_of_reading(repo: &Path, model: &str, facts: &[Value], budget: f64) -> (V
     (proposals.into_iter().filter(|p| truthy(p["place"].get("read"))).collect(), run)
 }
 
+
+/// Have one session look at each rule with all its places side by side, and say which places write
+/// the same value for another thing. Returns [(fact, place, what the value is for there)].
+fn same_rule(repo: &Path, model: &str, facts: &[Value], budget: f64) -> (Vec<(String, String, String)>, Search) {
+    let names: Vec<String> = facts.iter().map(|f| s(f, "name").to_string()).collect();
+    let mut text = String::new();
+    for f in facts {
+        text += &format!("\n- \"{}\" (type {}): {}\n", s(f, "name"), s(f, "type"), gloss(f));
+        for p in list(f, "places") {
+            let how = p.get("read").filter(|r| truthy(Some(r))).map(|r| format!("  read by {}", pyjson(r, false))).unwrap_or_else(|| "  read by a reader".into());
+            text += &format!("    place: {}{}{}\n", at_of(&p), if truthy(p.get("some")) { "  (states some entries)" } else { "" }, how);
+        }
+    }
+    let (proposals, run) = session(repo, model, &format!("{}{}", SAME, text), facts, budget, &names);
+    (proposals.iter().filter_map(|p| p.get("other")).map(|o| (s(o, "fact").to_string(), s(o, "at").to_string(), s(o, "why").to_string())).collect(), run)
+}
 
 /// Have one more session read the documentation files the search reported nothing from.
 fn cover_docs(repo: &Path, model: &str, facts: &[Value], docs: &[(String, usize, Vec<String>)], budget: f64) -> (Vec<Value>, Search) {
@@ -1663,7 +1715,7 @@ fn pretty(v: &Value) -> String {
     String::from_utf8(out).expect("JSON is UTF-8") + "\n"
 }
 
-const USAGE: &str = "pw discover [--repo DIR] [--lean-dir DIR] [--model M] [--confirm-model M] [--budget 5] [--new] [--only repair|further|new] [--no-controls] [--seed N] [--no-follow] [--no-values] [--no-cover] [--no-patterns] [--apply | --apply-last]";
+const USAGE: &str = "pw discover [--repo DIR] [--lean-dir DIR] [--model M] [--confirm-model M] [--budget 5] [--new] [--only repair|further|new] [--no-controls] [--seed N] [--no-follow] [--no-values] [--no-cover] [--no-patterns] [--no-same] [--apply | --apply-last]";
 
 pub const HELP: &str = "pw discover: have an agent look after the places of the declared facts
 
@@ -1681,6 +1733,8 @@ pub const HELP: &str = "pw discover: have an agent look after the places of the 
                          nothing from read by one more session
   --no-patterns          with --new, do not look again for a place a way of reading reads, for a
                          new fact read only by readers
+  --no-same              do not have one more session look at the places of each fact kept side
+                         by side, for a place that writes the same value for another thing
   --no-values            do not look for the places of facts by their value: the parts of the
                          documentation that write a fact's value and are not its places, each
                          shown to a blind reader to say whether it states the fact
@@ -1702,7 +1756,7 @@ pub fn command(args: &[String]) -> R<i32> {
     let (o, rest) = crate::agent_opts(args, USAGE)?;
     let budget = if args.iter().any(|a| a == "--budget") { o.budget } else { 5.0 };
     let (mut want_new, mut only, mut controls, mut seed, mut apply, mut apply_last, mut follow) = (false, None::<String>, true, None::<u64>, false, false, true);
-    let (mut by_values, mut cover, mut patterns) = (true, true, true);
+    let (mut by_values, mut cover, mut patterns, mut same) = (true, true, true, true);
     for (k, v) in rest {
         let flag = |on: &mut bool, to: bool| if v.is_empty() { *on = to; Ok(()) } else { Err(format!("unknown argument {}; {}", v, USAGE)) };
         match k.as_str() {
@@ -1714,6 +1768,7 @@ pub fn command(args: &[String]) -> R<i32> {
             "--no-values" => flag(&mut by_values, false)?,
             "--no-cover" => flag(&mut cover, false)?,
             "--no-patterns" => flag(&mut patterns, false)?,
+            "--no-same" => flag(&mut same, false)?,
             "--only" if ["repair", "further", "new"].contains(&v.as_str()) => only = Some(v),
             "--only" => return Err(format!("--only is one of repair, further, new; {}", USAGE)),
             "--seed" => seed = Some(v.parse::<i64>().map_err(|_| "--seed is a number".to_string())? as u64),
@@ -1940,6 +1995,44 @@ pub fn command(args: &[String]) -> R<i32> {
                 kept.extend(kept3);
                 fin = fin3;
             }
+        }
+        // a place kept can write the same value for another thing (the same exit status for another
+        // condition): read alone, it reads as the fact; side by side with the others, it shows
+        let touched: HashSet<&str> = kept.iter().map(|(n, _)| n.as_str()).collect();
+        let shown: Vec<Value> = fin.iter().filter(|f| touched.contains(s(f, "name")) && list(f, "places").len() > 1).cloned().collect();
+        if same && !shown.is_empty() {
+            println!("\nlooking at the places of {} fact(s) side by side, for a place that writes the same value for another thing, with {} (one more session, at most ${}; --no-same leaves this out)",
+                     shown.len(), model, budget);
+            let (other, run) = same_rule(repo, model, &shown, budget);
+            println!("   same rule: {} turns, ${}", run.turns, run.cost);
+            for problem in &run.problems {
+                failed = true;
+                println!("   same rule: INCOMPLETE: {}", problem);
+            }
+            let mut dropped = 0;
+            for (name, at, why) in &other {
+                if !kept.iter().any(|(n, a)| n == name && a == at) {
+                    println!("   a declared place of {} may write the same value for another thing: {} ({}); whether it states the fact is for a person", name, at, why);
+                    continue;
+                }
+                println!("   not kept: {} at {}: it writes the value for another thing: {}", name, at, why);
+                if let Some(f) = fin.iter_mut().find(|f| s(f, "name") == name) {
+                    if let Some(Value::Array(ps)) = f.get_mut("places") {
+                        ps.retain(|p| at_of(p) != at.as_str());
+                    }
+                }
+                kept.retain(|(n, a)| !(n == name && a == at));
+                dropped += 1;
+            }
+            // a new fact left with one place, or with none that states the whole, is not one
+            let lone: Vec<String> = fin.iter().filter(|f| !declared.contains(s(f, "name"))
+                && { let ps = list(f, "places"); ps.len() < 2 || ps.iter().all(|p| truthy(p.get("some"))) }).map(|f| s(f, "name").to_string()).collect();
+            for name in &lone {
+                println!("   not kept: the new fact {}: what is left of it is not stated in two places", name);
+                kept.retain(|(n, _)| n != name);
+            }
+            fin.retain(|f| !lone.contains(&s(f, "name").to_string()));
+            println!("{} place(s) dropped as writing the value for another thing", dropped);
         }
         // a place that reads the value spelled otherwise than the places stating it (the code's
         // identifier, TimeCpu or orgmode, for the name users write, time_cpu or org-mode) reads another

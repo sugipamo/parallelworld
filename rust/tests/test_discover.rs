@@ -162,7 +162,7 @@ fn test_what_the_searching_agent_can_report() {
                  ("add_place", json!({"fact": "mode", "at": "guide.md::Limits", "value": "fast", "quote": "The class is `fast`."})),
                  ("nothing", json!({}))];
     let (tools, said) = find_session(&env(&[("PW_WORKDIR", &t.s()), ("PW_OUT", &out.display().to_string()), ("PW_DISCOVER_FACTS", &t.j("told.json"))]), &calls);
-    assert_eq!(tools.iter().map(|t| t["name"].clone()).collect::<Vec<_>>(), [json!("finished"), json!("add_place"), json!("replace_place"), json!("gone"), json!("new_fact")]);
+    assert_eq!(tools.iter().map(|t| t["name"].clone()).collect::<Vec<_>>(), [json!("finished"), json!("add_place"), json!("replace_place"), json!("gone"), json!("not_this_rule"), json!("new_fact")]);
     assert!(tools[1]["inputSchema"]["required"] == json!(["fact", "at", "value", "quote"]) && tools[1]["inputSchema"]["properties"].get("structure").is_some());
     assert_eq!(said[0], json!({"error": "no declared fact is named 'nope'; the names are ['limit']"}));
     assert!(said[1] == json!({"error": "say what you searched for and where"}) && said[2] == json!({"noted": "new facts"}));
@@ -481,7 +481,7 @@ fn test_what_a_blind_reader_confirms_is_merged_into_the_declaration() {
     let (r, sessions) = w.run(plan, &["--new", "--apply"]);
     let out = &r.stdout;
     let jobs: BTreeSet<Option<String>> = sessions.iter().map(|s| s.get("job").and_then(Value::as_str).map(String::from)).collect();
-    assert_eq!(jobs, BTreeSet::from([Some("further".to_string()), Some("new".to_string()), Some("follow".to_string()), None]));
+    assert_eq!(jobs, BTreeSet::from([Some("further".to_string()), Some("new".to_string()), Some("follow".to_string()), Some("same".to_string()), None]));
     let follow = sessions.iter().find(|s| s["job"] == "follow").unwrap();
     assert_eq!(follow["told"].as_array().unwrap().iter().map(|f| f["name"].clone()).collect::<Vec<_>>(), [json!("class"), json!("names")]);   // the new facts kept, as they would be declared
     assert!(out.contains("looking for further places of the new fact(s) class, names with m (one more session, at most $1; --no-follow leaves this out)"), "{}", out);
@@ -527,7 +527,7 @@ fn test_a_new_fact_is_looked_for_further_in_the_same_run() {
                                "c.rs": {"object": "\"system.function.\"", "quote": "if t.starts_with(\"system.function.\") {}"}}});
     let (r, sessions) = w.run(plan, &["--new", "--no-patterns"]);
     let jobs: Vec<Value> = sessions.iter().filter(|s| truthy(&getn(s, "job"))).map(|s| s["job"].clone()).collect();
-    assert_eq!(jobs, [json!("new"), json!("follow")], "{}", r.stdout);
+    assert_eq!(jobs, [json!("new"), json!("follow"), json!("same")], "{}", r.stdout);
     assert!(r.stdout.contains("\nplace(s) of: prefix\n   keep c.rs  says \"system.function.\"\n") && r.stdout.contains("1 of 1 further place(s) of the new fact(s) kept"));
     assert!(r.code == 0 && read(&repo.join("pw-facts.json")) == "[]");
     let (r, sessions) = w.run(json!({}), &["--apply-last"]);
@@ -767,6 +767,53 @@ fn a_place_spelling_names_otherwise_is_taken_with_how_users_write_them() {
     assert_eq!(written[0]["places"][2], json!({"at": "app.py::MODES", "read": {"python": "strings", "spell": "lower", "sort": true}}));
     let check = pw_args(&["check", "--repo", &repo.display().to_string(), "--unconfirmed", "warn"]);
     assert!(check.stdout.contains("current         H:") && !check.stdout.contains("violated") && !check.stdout.contains("not what its way of reading computes"), "{}{}", check.stdout, check.stderr);
+}
+
+#[test]
+fn a_place_writing_the_same_value_for_another_thing_is_not_kept() {
+    // Read alone, a place that uses the same exit status for another condition reads as the fact.
+    // Side by side with the others, one more session says so, and it is not kept; a new fact left
+    // in one place is not kept either. A declared place it names is left for a person.
+    let w = Runs::new();
+    let repo = w.files(Some(json!([])), &[
+        ("README.md", "# Thing\n\n## Fork\n\nA child forked while a lock is held exits with status 70.\n"),
+        ("fork.py", "HELD_FORK_STATUS = 70\n"), ("db.py", "TRANSACTION_FORK_STATUS = 70\n"),
+        ("docs/limits.md", "# Limits\n\nAt most 1024 claims.\n"), ("claims.py", "RECORD_LIMIT = 1024  # bytes read of a record\n")]);
+    let status = json!({"name": "exit status", "type": "Nat", "gloss": "the exit status of a child forked while a lock is held", "places": [
+        {"at": "README.md::Fork", "value": 70, "quote": "A child forked while a lock is held exits with status 70."},
+        {"at": "fork.py::HELD_FORK_STATUS", "value": 70, "quote": "HELD_FORK_STATUS = 70", "structure": {"python": "value", "as": "nat"}},
+        {"at": "db.py::TRANSACTION_FORK_STATUS", "value": 70, "quote": "TRANSACTION_FORK_STATUS = 70", "structure": {"python": "value", "as": "nat"}}]});
+    let claims = json!({"name": "claim limit", "type": "Nat", "gloss": "the most claims held at once", "places": [
+        {"at": "docs/limits.md", "value": 1024, "quote": "At most 1024 claims."},
+        {"at": "claims.py::RECORD_LIMIT", "value": 1024, "quote": "RECORD_LIMIT = 1024", "structure": {"python": "value", "as": "nat"}}]});
+    let plan = json!({
+        "new": {"calls": [["new_fact", status], ["new_fact", claims], ["finished", {"searched": "all"}]]},
+        "follow": {"lines": [{"started": true}, {"finished": "exit status"}, {"finished": "claim limit"}]},
+        "same": {"calls": [
+            ["not_this_rule", {"fact": "exit status", "at": "db.py::TRANSACTION_FORK_STATUS", "why": "70 is the exit status when the child forks inside a database transaction"}],
+            ["not_this_rule", {"fact": "claim limit", "at": "claims.py::RECORD_LIMIT", "why": "1024 is how many bytes of a record are read"}],
+            ["finished", {"fact": "exit status", "searched": "both"}], ["finished", {"fact": "claim limit", "searched": "both"}]]},
+        "read": {"README.md::Fork": {"object": "70", "quote": "A child forked while a lock is held exits with status 70."},
+                 "fork.py::HELD_FORK_STATUS": {"object": "70", "quote": "HELD_FORK_STATUS = 70"}, "db.py::TRANSACTION_FORK_STATUS": {"object": "70", "quote": "TRANSACTION_FORK_STATUS = 70"},
+                 "docs/limits.md": {"object": "1024", "quote": "At most 1024 claims."}, "claims.py::RECORD_LIMIT": {"object": "1024", "quote": "RECORD_LIMIT = 1024"}}});
+    let (r, sessions) = w.run(plan.clone(), &["--new", "--apply", "--no-cover", "--no-values"]);
+    let same = sessions.iter().find(|s| s["job"] == "same").unwrap_or_else(|| panic!("{}", serde_json::to_string(&sessions.iter().map(|s| s.get("replies").cloned()).collect::<Vec<_>>()).unwrap()));
+    assert_eq!(same["told"].as_array().unwrap().len(), 2);
+    assert!(r.stdout.contains("not kept: exit status at db.py::TRANSACTION_FORK_STATUS: it writes the value for another thing: 70 is the exit status when the child forks inside a database transaction"), "{}", r.stdout);
+    assert!(r.stdout.contains("not kept: the new fact claim limit: what is left of it is not stated in two places") && r.stdout.contains("2 place(s) dropped"), "{}", r.stdout);
+    let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
+    assert_eq!(written.as_array().unwrap().len(), 1);
+    assert_eq!(written[0]["places"].as_array().unwrap().iter().map(|p| p.get("at").cloned().unwrap_or(p.clone())).collect::<Vec<_>>(), [json!("README.md::Fork"), json!("fork.py::HELD_FORK_STATUS")]);
+
+    // a declared place it names is for a person; --no-same leaves the session out
+    let (r, _) = w.run(with(&plan, json!({"new": {"calls": [["finished", {"searched": "all"}]]},
+        "further": {"calls": [["add_place", {"fact": "exit status", "at": "db.py::TRANSACTION_FORK_STATUS", "value": 70, "quote": "TRANSACTION_FORK_STATUS = 70", "structure": {"python": "value", "as": "nat"}}],
+                              ["finished", {"fact": "exit status", "searched": "all"}]]},
+        "same": {"calls": [["not_this_rule", {"fact": "exit status", "at": "fork.py::HELD_FORK_STATUS", "why": "another path"}], ["finished", {"fact": "exit status", "searched": "all"}]]}})),
+        &["--new", "--no-cover", "--no-values", "--no-controls"]);
+    assert!(r.stdout.contains("a declared place of exit status may write the same value for another thing: fork.py::HELD_FORK_STATUS (another path)"), "{}", r.stdout);
+    let (_, sessions) = w.run(plan, &["--new", "--no-cover", "--no-values", "--no-same"]);
+    assert!(sessions.iter().all(|s| s["job"] != "same"));
 }
 
 fn list_has_no(places: &Value, at: &str) -> bool {

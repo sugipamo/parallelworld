@@ -6,7 +6,7 @@
 //!   {"read":  {"<place>": {"object": "...", "quote": "..."} | {"why": "..."}
 //!                         | {"by type": {"<type>": {...}}}},          a blind reader (PW_TOOLS unset or read)
 //!    "edit":  {"<place>": "<new text>" | {"cannot": "why"}},          an editing agent (PW_TOOLS=edit)
-//!    "repair" | "further" | "new" | "follow" | "cover" | "reading":     a searching agent (PW_TOOLS=find), by its job
+//!    "repair" | "further" | "new" | "follow" | "cover" | "reading" | "same":   a searching agent (PW_TOOLS=find), by its job
 //!             {"lines": [...], "calls": [["<tool>", {arguments}], ...], "result": ...},
 //!    "find":  [["<tool>", {arguments}], ...],                          the calls of a search whose job has no entry
 //!    "result": {...} | null,                                           what it prints at the end (null: not JSON)
@@ -15,7 +15,8 @@
 //! A searching session's job is read off its prompt: "repair" if it lists places that CANNOT BE
 //! READ, "new" if it is asked to find things, "cover" if it is asked to read documentation files the
 //! search for new facts reported nothing from, "reading" if it is asked for places a way of reading
-//! reads, else "further", or "follow" where none of the facts
+//! reads, "same" if it is asked whether the places of each rule state that rule (where the plan has
+//! no "same", every place does), else "further", or "follow" where none of the facts
 //! it was told about is in pw-facts.json yet (further places of new facts). Its "lines" are written
 //! to PW_OUT as they are (the reporting tools never start); its "calls" go to the tools. In a step,
 //! "HIDDEN-FILE" stands for the file of the first declared place the session was not told about.
@@ -89,7 +90,8 @@ fn main() {
         "find" => {
             let mut job = if prompt.contains("CANNOT BE READ") { "repair" } else if prompt.contains("Task. Find the rules") { "new" }
                           else if prompt.contains("Task. A search for the rules") { "cover" }
-                          else if prompt.contains("Task. Each rule below is stated in the places listed") { "reading" } else { "further" };
+                          else if prompt.contains("Task. Each rule below is stated in the places listed") { "reading" }
+                          else if prompt.contains("Task. Each rule below is listed with the places reported") { "same" } else { "further" };
             let told = load(s(&env, "PW_DISCOVER_FACTS"));
             let declared = std::fs::read_to_string("pw-facts.json").ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(json!([]));
             let facts = |v: &Value| v.as_array().cloned().unwrap_or_default();
@@ -104,6 +106,12 @@ fn main() {
             let hidden: Vec<String> = facts(&declared).iter().flat_map(|f| facts(&f["places"])).map(|p| at(&p)).filter(|a| !shown.contains(a)).collect();
             let file = hidden.first().map(|h| h.split("::").next().unwrap_or("").to_string()).unwrap_or_else(|| "?".into());
             let mut step = plan.get(job).cloned().unwrap_or(json!({}));
+            if job == "same" && plan.get("same").is_none() {
+                // (where the plan says nothing of it, every place states the rule)
+                let mut lines = vec![json!({"started": true})];
+                lines.extend(facts(&told).iter().map(|f| json!({"finished": s(f, "name")})));
+                step = json!({ "lines": lines });
+            }
             step = serde_json::from_str(&step.to_string().replace("HIDDEN-FILE", &file)).unwrap();
             if let Some(lines) = step.get("lines").and_then(Value::as_array) {
                 let text: String = lines.iter().map(|l| format!("{}\n", l)).collect();
