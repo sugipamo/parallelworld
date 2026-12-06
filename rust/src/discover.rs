@@ -1715,7 +1715,7 @@ fn pretty(v: &Value) -> String {
     String::from_utf8(out).expect("JSON is UTF-8") + "\n"
 }
 
-const USAGE: &str = "pw discover [--repo DIR] [--lean-dir DIR] [--model M] [--confirm-model M] [--budget 5] [--new] [--only repair|further|new] [--no-controls] [--seed N] [--no-follow] [--no-values] [--no-cover] [--no-patterns] [--no-same] [--apply | --apply-last]";
+const USAGE: &str = "pw discover [--repo DIR] [--lean-dir DIR] [--model M] [--confirm-model M] [--budget 5] [--new] [--only repair|further|new|same] [--no-controls] [--seed N] [--no-follow] [--no-values] [--no-cover] [--no-patterns] [--no-same] [--apply | --apply-last]";
 
 pub const HELP: &str = "pw discover: have an agent look after the places of the declared facts
 
@@ -1738,9 +1738,11 @@ pub const HELP: &str = "pw discover: have an agent look after the places of the 
   --no-values            do not look for the places of facts by their value: the parts of the
                          documentation that write a fact's value and are not its places, each
                          shown to a blind reader to say whether it states the fact
-  --only repair|further|new
+  --only repair|further|new|same
                          do one thing only: repair declared places that cannot be read, look for
-                         further places of declared facts, or propose new facts
+                         further places of declared facts, propose new facts, or look at the places
+                         of each declared fact side by side for one that writes the same value for
+                         another thing (that is said, and left for a person: nothing is written)
   --no-controls          tell the agent every known place, hiding none as a control
   --seed N               which known places are hidden as controls
   --apply                write the places a blind reader confirmed into pw-facts.json
@@ -1769,8 +1771,8 @@ pub fn command(args: &[String]) -> R<i32> {
             "--no-cover" => flag(&mut cover, false)?,
             "--no-patterns" => flag(&mut patterns, false)?,
             "--no-same" => flag(&mut same, false)?,
-            "--only" if ["repair", "further", "new"].contains(&v.as_str()) => only = Some(v),
-            "--only" => return Err(format!("--only is one of repair, further, new; {}", USAGE)),
+            "--only" if ["repair", "further", "new", "same"].contains(&v.as_str()) => only = Some(v),
+            "--only" => return Err(format!("--only is one of repair, further, new, same; {}", USAGE)),
             "--seed" => seed = Some(v.parse::<i64>().map_err(|_| "--seed is a number".to_string())? as u64),
             _ => return Err(format!("unknown argument {}; {}", k, USAGE)),
         }
@@ -1789,6 +1791,26 @@ pub fn command(args: &[String]) -> R<i32> {
         vec![]
     };
     let only = only.as_deref();
+    if only == Some("same") {
+        // the declared facts' places side by side: what is said is for a person, nothing is written
+        let shown: Vec<Value> = facts.iter().filter(|f| list(f, "places").len() > 1).cloned().collect();
+        if shown.is_empty() {
+            println!("No declared fact has two places or more: there is nothing to look at side by side.");
+            return Ok(0);
+        }
+        println!("looking at the places of {} declared fact(s) side by side, for a place that writes the same value for another thing, with {} (one session, at most ${})",
+                 shown.len(), o.model, budget);
+        let (other, run) = same_rule(repo, &o.model, &shown, budget);
+        println!("   same rule: {} turns, ${}", run.turns, run.cost);
+        for problem in &run.problems {
+            println!("   same rule: INCOMPLETE: {}", problem);
+        }
+        for (name, at, why) in &other {
+            println!("   {} at {}: it may write the value for another thing: {}", name, at, why);
+        }
+        println!("{} place(s) named{}", other.len(), if other.is_empty() { "" } else { "; whether each states its fact is for a person: take it out of pw-facts.json where it does not" });
+        return Ok(if run.problems.is_empty() { 0 } else { 1 });
+    }
     let by_values = by_values && only.is_none();            // (--only: one thing only)
     want_new = want_new || only == Some("new");
     if facts.is_empty() && !want_new {

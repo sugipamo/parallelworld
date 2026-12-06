@@ -812,8 +812,26 @@ fn a_place_writing_the_same_value_for_another_thing_is_not_kept() {
         "same": {"calls": [["not_this_rule", {"fact": "exit status", "at": "fork.py::HELD_FORK_STATUS", "why": "another path"}], ["finished", {"fact": "exit status", "searched": "all"}]]}})),
         &["--new", "--no-cover", "--no-values", "--no-controls"]);
     assert!(r.stdout.contains("a declared place of exit status may write the same value for another thing: fork.py::HELD_FORK_STATUS (another path)"), "{}", r.stdout);
-    let (_, sessions) = w.run(plan, &["--new", "--no-cover", "--no-values", "--no-same"]);
+    let (_, sessions) = w.run(plan.clone(), &["--new", "--no-cover", "--no-values", "--no-same"]);
     assert!(sessions.iter().all(|s| s["job"] != "same"));
+
+    // --only same: the declared facts' places side by side, said and nothing written
+    let w = Runs::new();
+    let declared = json!([{"name": "exit status", "type": "Nat", "places": ["README.md::Fork",
+                              {"at": "fork.py::HELD_FORK_STATUS", "structure": {"python": "value", "as": "nat"}},
+                              {"at": "db.py::TRANSACTION_FORK_STATUS", "structure": {"python": "value", "as": "nat"}}]},
+                          {"name": "one place", "type": "Nat", "places": ["docs/limits.md"]}]);
+    let repo = w.files(Some(declared.clone()), &[
+        ("README.md", "# Thing\n\n## Fork\n\nA child forked while a lock is held exits with status 70.\n"),
+        ("fork.py", "HELD_FORK_STATUS = 70\n"), ("db.py", "TRANSACTION_FORK_STATUS = 70\n"), ("docs/limits.md", "# Limits\n\nAt most 1024 claims.\n")]);
+    let before = read(&repo.join("pw-facts.json"));
+    let (r, sessions) = w.run(plan, &["--only", "same"]);
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["job"], "same");
+    assert_eq!(sessions[0]["told"].as_array().unwrap().iter().map(|f| f["name"].clone()).collect::<Vec<_>>(), [json!("exit status")]);
+    assert!(r.stdout.contains("exit status at db.py::TRANSACTION_FORK_STATUS: it may write the value for another thing: 70 is the exit status when the child forks inside a database transaction")
+            && r.stdout.contains("1 place(s) named"), "{}", r.stdout);
+    assert_eq!(read(&repo.join("pw-facts.json")), before);
 }
 
 fn list_has_no(places: &Value, at: &str) -> bool {
