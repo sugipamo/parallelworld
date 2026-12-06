@@ -830,7 +830,11 @@ fn a_place_writing_the_same_value_for_another_thing_is_not_kept() {
     assert_eq!(sessions[0]["job"], "same");
     assert_eq!(sessions[0]["told"].as_array().unwrap().iter().map(|f| f["name"].clone()).collect::<Vec<_>>(), [json!("exit status")]);
     assert!(r.stdout.contains("exit status at db.py::TRANSACTION_FORK_STATUS: it may write the value for another thing: 70 is the exit status when the child forks inside a database transaction")
-            && r.stdout.contains("1 place(s) named"), "{}", r.stdout);
+            && r.stdout.contains("1 place(s) named: the agent said it looked at every one of the 1 fact(s) and their 3 place(s)"), "{}", r.stdout);
+    let (r, _) = w.run(with(&json!({}), json!({"same": {"lines": [{"started": true}, {"finished": "exit status"}]}})), &["--only", "same"]);
+    assert!(r.stdout.contains("0 place(s) named: the agent said it looked at every one of the 1 fact(s) and their 3 place(s), and found none"), "{}", r.stdout);
+    let (r, _) = w.run(with(&json!({}), json!({"same": {"lines": [{"started": true}]}})), &["--only", "same"]);
+    assert!(r.stdout.contains("INCOMPLETE") && r.stdout.contains("0 place(s) named: NOT every fact was looked at"), "{}", r.stdout);
     assert_eq!(read(&repo.join("pw-facts.json")), before);
 }
 

@@ -1808,7 +1808,17 @@ pub fn command(args: &[String]) -> R<i32> {
         for (name, at, why) in &other {
             println!("   {} at {}: it may write the value for another thing: {}", name, at, why);
         }
-        println!("{} place(s) named{}", other.len(), if other.is_empty() { "" } else { "; whether each states its fact is for a person: take it out of pw-facts.json where it does not" });
+        let n_places: usize = shown.iter().map(|f| list(f, "places").len()).sum();
+        let seen = if run.problems.is_empty() {
+            format!("the agent said it looked at every one of the {} fact(s) and their {} place(s)", shown.len(), n_places)
+        } else {
+            format!("NOT every fact was looked at (see INCOMPLETE above): that none is named of those is not to be taken as none there")
+        };
+        if other.is_empty() {
+            println!("0 place(s) named: {}{}", seen, if run.problems.is_empty() { ", and found none that writes the value for another thing" } else { "" });
+        } else {
+            println!("{} place(s) named: {}; whether each states its fact is for a person: take it out of pw-facts.json where it does not", other.len(), seen);
+        }
         return Ok(if run.problems.is_empty() { 0 } else { 1 });
     }
     let by_values = by_values && only.is_none();            // (--only: one thing only)
