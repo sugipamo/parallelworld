@@ -1162,6 +1162,26 @@ fn value(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| json!(text))
 }
 
+/// Whether what a reader stated of a place is what a way of reading computes of it: the names it
+/// stated spelled as that way of reading spells them (`spell`, `names`), and a list it sorts compared sorted.
+pub fn read_alike(how: Option<&Value>, stated: &str, computed: &str) -> bool {
+    let Some(how) = how else { return value(stated) == value(computed) };
+    let respell = |v: Value| -> Value {
+        match v {
+            Value::String(x) => json!(spelled(how, &x)),
+            Value::Array(a) => Value::Array(a.into_iter().map(|x| match x { Value::String(y) => json!(spelled(how, &y)), o => o }).collect()),
+            o => o,
+        }
+    };
+    let sorts = how.get("sort").and_then(Value::as_bool).unwrap_or(false);
+    let in_order = |v: Value| match v {
+        Value::Array(mut a) if sorts => { a.sort_by_key(|x| x.to_string()); Value::Array(a) }
+        o => o,
+    };
+    let (a, b) = (respell(value(stated)), value(computed));
+    a == b || in_order(a) == in_order(b)
+}
+
 /// The view of a reading as an answer to the question a place is asked now.
 fn view<'a>(st: &'a State, m: &str, asked: &str) -> Option<(&'a Model, &'a Who)> {
     let info = &st.models[m];
@@ -1488,9 +1508,9 @@ pub fn recheck_fact(st: &mut State, judge: &Judge, fact: &Fact, cwd: &Path, give
         let readers = counted(who, &measured);
         let mine: Vec<(&Model, &Who)> = readings.iter().filter(|(a, _)| *a == at).filter_map(|(_, x)| view(st, x, asked)).collect();
         let stated: Vec<&(&Model, &Who)> = mine.iter().filter(|(x, w)| x.binding.is_none() && !counted(w, &measured).is_empty()).collect();
-        let same_blind = info.binding.is_some() && stated.iter().any(|(sm, _)| mine.iter().any(|(c, _)| c.binding == info.binding && sm.subject == c.subject && value(&st.objs[&sm.obj]) == value(&st.objs[&c.obj])));
+        let same_blind = info.binding.is_some() && stated.iter().any(|(sm, _)| mine.iter().any(|(c, _)| c.binding == info.binding && sm.subject == c.subject && read_alike(c.binding.as_ref(), &st.objs[&sm.obj], &st.objs[&c.obj])));
         // what was read blind is the way of reading; whether it was this very text is said apart (#15)
-        let blind_now = same_blind && stated.iter().any(|(sm, _)| sm.subject == info.subject && value(&st.objs[&sm.obj]) == value(&st.objs[&info.obj]));
+        let blind_now = same_blind && stated.iter().any(|(sm, _)| sm.subject == info.subject && read_alike(info.binding.as_ref(), &st.objs[&sm.obj], &st.objs[&info.obj]));
         let has = |c: &str| -> bool {
             match c {
                 "computed" => info.binding.is_some(),
@@ -1530,7 +1550,7 @@ pub fn recheck_fact(st: &mut State, judge: &Judge, fact: &Fact, cwd: &Path, give
             }
             let un: BTreeSet<String> = mine.iter().filter(|(x, _)| x.binding.is_none()).flat_map(|(_, w)| w.models.difference(&counted(w, &measured)).cloned().collect::<Vec<_>>()).collect();
             extra.insert("unmeasured readers".into(), json!(un));
-            let other: BTreeSet<String> = stated.iter().filter(|(x, _)| x.subject == now).map(|(x, _)| st.objs[&x.obj].clone()).filter(|t| *t != reads(&places[i])).collect();
+            let other: BTreeSet<String> = stated.iter().filter(|(x, _)| x.subject == now).map(|(x, _)| st.objs[&x.obj].clone()).filter(|t| !read_alike(info.binding.as_ref(), t, &reads(&places[i]))).collect();
             extra.insert("read blind as".into(), json!(other));
             let no: Vec<Value> = st.declined.get(h).map(|d| d.iter().filter(|d| s(d, "place") == at && s(d, "subject") == now && s(d, "asked") == asked).cloned().collect()).unwrap_or_default();
             extra.insert("declined".into(), json!(no));

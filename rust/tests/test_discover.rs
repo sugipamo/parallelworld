@@ -181,8 +181,8 @@ fn test_what_the_searching_agent_can_report() {
     assert_eq!(said[17], json!({"error": "say in one sentence exactly what the value is"}));
     assert_eq!(said[18], json!({"error": "a thing stated in one place has nothing to disagree with; give at least two different places"}));
     assert_eq!(said[19], json!({"error": "nothing was kept; fix these places and report the thing again", "places": {
-        "guide.md::Limits": "a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, each, some; not ['bogus']",
-        "None": "a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, each, some; not []"}}));
+        "guide.md::Limits": "a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, each, spell, names, some; not ['bogus']",
+        "None": "a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, each, spell, names, some; not []"}}));
     assert_eq!(said[20], json!({"error": "every place is marked as stating only some entries; one place has to state the whole list"}));
     assert_eq!(said[21], json!({"error": "nothing was kept; fix these places and report the thing again", "places": {"app.py::run": "only a list can be stated in part"}}));
     assert_eq!(said[22], json!({"kept": "mode", "the places that state the whole agree": false}));       // reported as they are
@@ -737,6 +737,36 @@ fn a_new_fact_read_only_by_readers_is_given_a_place_a_way_of_reading_reads() {
     assert!(r.stdout.contains("not kept: modes at app.py::MODES: it reads [\"Fast\", \"Slow\"], the other places write [\"fast\", \"slow\"]"), "{}", r.stdout);
     let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
     assert!(list_has_no(&written[0]["places"], "app.py::MODES"), "{}", written);
+}
+
+#[test]
+fn a_place_spelling_names_otherwise_is_taken_with_how_users_write_them() {
+    // The code spells the modes Fast and Slow, the documentation fast and slow: a way of reading
+    // that says so ("spell": "lower") reads them as users write them, the blind reader's reading
+    // of the code (Fast, Slow) counts as the same, and the fact holds.
+    let w = Runs::new();
+    let repo = w.files(Some(json!([])), &[
+        ("README.md", "# Thing\n\n## Modes\n\nIt runs in `fast` or `slow` mode.\n"), ("docs/guide.md", "# Guide\n\nPick a mode: fast, or slow.\n"),
+        ("app.py", "MODES = [\"Fast\", \"Slow\"]\n")]);
+    let modes = json!({"name": "modes", "type": "List String", "gloss": "the modes it runs in", "places": [
+        {"at": "README.md::Modes", "value": ["fast", "slow"], "quote": "It runs in `fast` or `slow` mode."},
+        {"at": "docs/guide.md", "value": ["fast", "slow"], "quote": "Pick a mode: fast, or slow."}]});
+    let plan = json!({
+        "new": {"calls": [["new_fact", modes], ["finished", {"searched": "the docs"}]]},
+        "follow": {"lines": [{"started": true}, {"finished": "modes"}]},
+        "reading": {"calls": [
+            ["add_place", {"fact": "modes", "at": "app.py::MODES", "value": ["fast", "slow"], "quote": "MODES = [\"Fast\", \"Slow\"]",
+                           "structure": {"python": "strings"}, "spell": "lower"}],
+            ["finished", {"fact": "modes", "searched": "the code"}]]},
+        "read": {"README.md::Modes": {"object": "[\"fast\", \"slow\"]", "quote": "It runs in `fast` or `slow` mode."},
+                 "docs/guide.md": {"object": "[\"fast\", \"slow\"]", "quote": "Pick a mode: fast, or slow."},
+                 "app.py::MODES": {"object": "[\"Fast\", \"Slow\"]", "quote": "MODES = [\"Fast\", \"Slow\"]"}}});
+    let (r, _) = w.run(plan, &["--new", "--apply", "--no-cover"]);
+    assert!(r.stdout.contains("1 of 1 place(s) with a way of reading kept") && !r.stdout.contains("not kept"), "{}", r.stdout);
+    let written: Value = serde_json::from_str(&read(&repo.join("pw-facts.json"))).unwrap();
+    assert_eq!(written[0]["places"][2], json!({"at": "app.py::MODES", "read": {"python": "strings", "spell": "lower", "sort": true}}));
+    let check = pw_args(&["check", "--repo", &repo.display().to_string(), "--unconfirmed", "warn"]);
+    assert!(check.stdout.contains("current         H:") && !check.stdout.contains("violated") && !check.stdout.contains("not what its way of reading computes"), "{}{}", check.stdout, check.stderr);
 }
 
 fn list_has_no(places: &Value, at: &str) -> bool {

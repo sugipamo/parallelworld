@@ -28,9 +28,19 @@ fn spell(kind: &str, term: &str) -> R<String> {
     }
 }
 
+/// A place whose names are read spelled otherwise (`spell`, `names`) is not written back: how
+/// the place would spell a new name is not determined by how users write it.
+fn respelled(rd: &Value) -> R<()> {
+    if rd.get("spell").is_some() || rd.get("names").is_some() {
+        return Err("it reads names spelled otherwise than they are written there (\"spell\", \"names\"): how it would write a new one is for a person".into());
+    }
+    Ok(())
+}
+
 /// The text with the value a pattern reads replaced by `term`: reading in reverse. Only one value
 /// found by `find` (inside `within`), not rewritten; what was written has to read back as `term`.
 pub fn write_pattern(rd: &Value, text: &str, term: &str) -> R<String> {
+    respelled(rd)?;
     if s(rd, "language") != "pattern" || rd.get("find").and_then(Value::as_str).is_none() || rd.get("rewrite").map_or(false, |r| !r.is_null()) {
         return Err("only a single value read by `find`, without `rewrite`, can be written back".into());
     }
@@ -89,6 +99,7 @@ pub fn write_pattern(rd: &Value, text: &str, term: &str) -> R<String> {
 /// that is read (replacing it, and only it, makes the place read `term`). For a data file, the file
 /// read whole must then differ from what it was in that one value and nothing else.
 pub fn write_value(rd: &Value, text: &str, term: &str) -> R<String> {
+    respelled(rd)?;
     let now = compute(rd, text).map_err(|e| format!("it cannot be read now: {}", e))?;
     let (was, to): (Value, Value) = match (serde_json::from_str(&now), serde_json::from_str(term)) {
         (Ok(a @ (Value::String(_) | Value::Number(_))), Ok(b @ (Value::String(_) | Value::Number(_)))) => (a, b),
@@ -151,8 +162,8 @@ pub fn write_value(rd: &Value, text: &str, term: &str) -> R<String> {
 pub fn write_list(rd: &Value, text: &str, now: &str, term: &str) -> R<String> {
     let (was, to): (Vec<Value>, Vec<Value>) = (serde_json::from_str(now).map_err(|e| e.to_string())?, serde_json::from_str(term).map_err(|e| e.to_string())?);
     let lit = |v: &Value| -> Option<String> { match v { Value::String(x) => Some(x.clone()), Value::Number(n) if n.is_i64() => Some(n.to_string()), _ => None } };
-    if was.iter().chain(&to).any(|v| lit(v).is_none()) || to.is_empty() {
-        return Err("only a list of strings or whole numbers, with at least one entry, can be written back".into());
+    if was.iter().chain(&to).any(|v| lit(v).is_none()) {
+        return Err("only a list of strings or whole numbers can be written back".into());
     }
     if to.iter().chain(&was).filter_map(|v| v.as_str()).any(|x| x.contains(['"', '\'', '\\', '\n'])) {
         return Err("an entry would need quoting to be written: change the list by hand".into());
@@ -178,7 +189,14 @@ pub fn write_list(rd: &Value, text: &str, now: &str, term: &str) -> R<String> {
         }
         let Some(end) = end else { continue };
         let items = items_of(&text[i + 1..end], i + 1);
-        if items.is_empty() || items.iter().any(|(_, _, v)| v.is_none()) {
+        if items.is_empty() {
+            // a list read as empty now is the one empty [ ] (the read-back says whether it was the one read)
+            if was_s.is_empty() && b == b'[' && text[i + 1..end].trim().is_empty() {
+                spans.push((i + 1, end, items));
+            }
+            continue;
+        }
+        if was_s.is_empty() || items.iter().any(|(_, _, v)| v.is_none()) {
             continue;
         }
         let read: Vec<String> = items.iter().filter_map(|(_, _, v)| v.clone()).filter(|v| was_s.contains(v)).collect();
@@ -229,7 +247,9 @@ fn render(text: &str, start: usize, end: usize, inner: &str, kept: &[(usize, usi
     let line_of = |a: usize| text[..a].matches('\n').count();
     let one_a_line = inner.contains('\n') && (items.len() < 2 || items.windows(2).all(|w| line_of(w[0].0) != line_of(w[1].0)));
     let indent: String = inner.lines().find(|l| !l.trim().is_empty()).map(|l| l.chars().take_while(|c| c.is_whitespace()).collect()).unwrap_or_default();
-    let body = if kept.is_empty() {
+    let body = if kept.is_empty() && added.is_empty() {
+        String::new()                                   // nothing listed: []
+    } else if kept.is_empty() {
         let trailing = inner.trim_end().ends_with(',');
         if inner.contains('\n') {
             let close_indent: String = inner.rsplit('\n').next().unwrap_or("").to_string();
@@ -526,4 +546,27 @@ pub fn op(req: &Value) -> Option<R<Value>> {
         "interval" => { let (lo, hi) = interval(req["k"].as_f64().unwrap_or(0.0), req["n"].as_f64().unwrap_or(0.0)); Ok(json!([lo, hi])) }
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod empty {
+    use super::*;
+    use crate::read::reader;
+
+    #[test]
+    fn a_list_is_written_empty_and_from_empty() {
+        // "nothing is allowed" laid down is written as []; and from [] the entries are written in
+        let data = reader(&json!({"data": "p.egress"}), "root.json").unwrap();
+        let text = "{\"p\": {\"egress\": [\"llm\", \"web\"], \"other\": []}}\n";
+        assert_eq!(write_value(&data, text, "[]").unwrap(), "{\"p\": {\"egress\": [], \"other\": []}}\n");
+        let none = "{\"p\": {\"egress\": []}}\n";
+        assert_eq!(write_value(&data, none, "[\"llm\"]").unwrap(), "{\"p\": {\"egress\": [\"llm\"]}}\n");
+        let py = reader(&json!({"python": "value"}), "a.py::ALLOWED").unwrap();
+        assert_eq!(write_value(&py, "ALLOWED = [\n    'a',\n    'b',\n]\n", "[]").unwrap(), "ALLOWED = []\n");
+        assert_eq!(write_value(&py, "ALLOWED = []\n", "[\"a\", \"b\"]").unwrap(), "ALLOWED = [\"a\", \"b\"]\n");
+        // two empty lists in the place: which one is read cannot be told from the text, and the
+        // read-back says so where the wrong one would be written
+        let both = "{\"p\": {\"other\": [], \"egress\": []}}\n";
+        assert!(write_value(&data, both, "[\"llm\"]").is_err());
+    }
 }

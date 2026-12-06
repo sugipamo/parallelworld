@@ -142,6 +142,11 @@ What to report for a place
     {"table": "Mode"}       every cell of that column of the one table in a Markdown place that has
                             it; with "row": "safe", the one cell of the row whose first cell is safe
   with "as" (string, nat, int, permille), and "sort": true for a list, as needed.
+  Where the place spells names otherwise than the documentation and users do (the code's TimeCpu
+  for time_cpu, csv for CSV), still give the place that defines them, and say how its names are
+  spelled for users: "spell": "snake" (TimeCpu -> time_cpu), "kebab" (time-cpu), "lower", or
+  "upper"; and "names": {"orgmode": "org-mode"} for a name no rule turns into the users' one.
+  Both go with a pattern or inside `structure`; the value you give is then as users write it.
   Read the place that really determines the thing, even if it writes the value differently:
   do not settle for another line that merely happens to spell it the same way.
   Never spell the value itself in the pattern. Write what stands around it, and let the group
@@ -590,13 +595,15 @@ pub struct How<'a> {
     pub rewrite: &'a Value,
     pub structure: &'a Value,
     pub each: bool,
+    pub spell: &'a Value,
+    pub names: &'a Value,
 }
 
 impl<'a> How<'a> {
     fn of(args: &'a Value) -> How<'a> {
         let text = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
         How { find: text("find"), find_all: text("find_all"), kind: text("kind"), within: &args["within"], rewrite: &args["rewrite"], structure: &args["structure"],
-              each: args.get("each").and_then(Value::as_bool).unwrap_or(false) }
+              each: args.get("each").and_then(Value::as_bool).unwrap_or(false), spell: &args["spell"], names: &args["names"] }
     }
 }
 
@@ -616,7 +623,15 @@ pub fn screen(repo: &Path, typ: &str, at: &str, value: &Value, quote: &str, how:
         let Some(structure) = how.structure.as_object() else {
             return Err(r#"`structure` is an object such as {"python": "keys"} or {"data": "package.version"}"#.into());
         };
-        let term = reader(how.structure, at).and_then(|rd| compute(&rd, &text))
+        let mut structure = structure.clone();
+        for (k, v) in [("spell", how.spell), ("names", how.names)] {
+            if truthy(Some(v)) {
+                structure.insert(k.into(), v.clone());
+            }
+        }
+        let with_spelling = Value::Object(structure.clone());
+        let how_structure = &with_spelling;
+        let term = reader(how_structure, at).and_then(|rd| compute(&rd, &text))
             .map_err(|e| format!("this way of reading does not work on the place: {}", e.replace(kernel::GATE, "")))?;
         let unparen = regex::Regex::new(r"\((-\d+)\)").unwrap().replace_all(&term, "$1").into_owned();
         let computed: Value = serde_json::from_str(&unparen).map_err(|e| format!("this way of reading does not work on the place: {}", e))?;
@@ -653,6 +668,11 @@ pub fn screen(repo: &Path, typ: &str, at: &str, value: &Value, quote: &str, how:
         if how.each {
             given.insert("each".into(), json!(true));
         }
+        for (k, v) in [("spell", how.spell), ("names", how.names)] {
+            if truthy(Some(v)) {
+                given.insert(k.into(), v.clone());
+            }
+        }
         let worked = reader(&Value::Object(given), "(a pattern)").and_then(|rd| {
             let term = compute(&rd, &text)?;
             let term = if s(&rd, "as") == "int" { term.replace(['(', ')'], "") } else { term };
@@ -667,7 +687,7 @@ pub fn screen(repo: &Path, typ: &str, at: &str, value: &Value, quote: &str, how:
         if !same {
             return Err(format!("the pattern reads {} off the place, not the value you gave", cut(&pyjson(&computed, false), 200)));
         }
-        if !truthy(Some(how.rewrite)) && !reads_another(&rd, &text) {
+        if !truthy(Some(how.rewrite)) && !truthy(Some(how.names)) && !reads_another(&rd, &text) {
             return Err("the pattern fits only the value that is there now: were the value to change, the place would count as \
                         unreadable instead of as saying something else. Do not spell the value in the pattern; write what is \
                         around it and let the group take any value of its kind, e.g. \"([a-z.]+)\" or (\\d+)".into());
@@ -676,7 +696,7 @@ pub fn screen(repo: &Path, typ: &str, at: &str, value: &Value, quote: &str, how:
             return Err(why);
         }
         let kept: Map<String, Value> = rd.as_object().unwrap().iter()
-            .filter(|(k, v)| ["find", "find_all", "as", "within", "rewrite"].contains(&k.as_str()) || (["sort", "each"].contains(&k.as_str()) && truthy(Some(v))))
+            .filter(|(k, v)| ["find", "find_all", "as", "within", "rewrite", "spell", "names"].contains(&k.as_str()) || (["sort", "each"].contains(&k.as_str()) && truthy(Some(v))))
             .map(|(k, v)| (k.clone(), v.clone())).collect();
         read = Value::Object(kept);
     } else {
@@ -774,6 +794,7 @@ pub fn find_tools() -> Value {
             ps.push(("some", json!({ "default": false, "type": "boolean" }), false));
         }
         ps.extend([("within", opt_text(), false), ("rewrite", rewrite(), false), ("structure", structure(), false),
+                   ("spell", opt_text(), false), ("names", structure(), false),
                    ("each", json!({ "default": false, "type": "boolean" }), false)]);
         ps
     };
@@ -971,10 +992,10 @@ pub fn call_find(name: &str, args: &Value) -> Value {
             for p in list(args, "places") {
                 let one = || -> R<Value> {
                     let keys: Vec<String> = p.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
-                    let mut extra: Vec<&String> = keys.iter().filter(|k| !["at", "value", "quote", "find", "find_all", "kind", "some", "within", "rewrite", "structure", "each"].contains(&k.as_str())).collect();
+                    let mut extra: Vec<&String> = keys.iter().filter(|k| !["at", "value", "quote", "find", "find_all", "kind", "some", "within", "rewrite", "structure", "each", "spell", "names"].contains(&k.as_str())).collect();
                     extra.sort();
                     if !extra.is_empty() || !["at", "value", "quote"].iter().all(|k| keys.iter().any(|x| x == k)) {
-                        return Err(format!("a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, each, some; not {}", pylist(&extra)));
+                        return Err(format!("a place has at, value, quote and optionally find, find_all, kind, within, rewrite, structure, each, spell, names, some; not {}", pylist(&extra)));
                     }
                     if truthy(p.get("some")) && !typ.starts_with("List ") {
                         return Err("only a list can be stated in part".into());
@@ -1339,7 +1360,9 @@ fn confirm(repo: &Path, lean_dir: &Path, facts: &[Value], proposals: &[Value], m
             Some(e) => {
                 let read = s(&e["obj"], "text");
                 let computed = list(d, "places").into_iter().find(|p| s(p, "at") == at && s(p, "by") == "reader").map(|p| s(&p, "reads as").to_string());
-                let agrees = computed.as_deref().map_or(true, |c| same_term(read, c));
+                // (names a way of reading spells as users write them are compared so spelled)
+                let how = place.get("read").filter(|r| truthy(Some(r)));
+                let agrees = computed.as_deref().map_or(true, |c| same_term(read, c) || (how.is_some() && kernel::read_alike(how, read, c)));
                 v.kept = agrees;
                 v.why = format!("a blind reader reads {} off it{}", cut(read, 80), match &computed {
                     Some(c) if !agrees => format!(", but the pattern computes {}: the pattern is not reading what the place says", cut(c, 80)),
@@ -1928,7 +1951,8 @@ pub fn command(args: &[String]) -> R<i32> {
             let report = hold(repo, &record, &held_path, &Judge { always: false, gate: Gate::new(lean_dir.clone()) })?;
             let _ = std::fs::remove_dir_all(&work);
             for (name, at, reads, others) in spelled_otherwise(&report, &kept) {
-                println!("\nnot kept: {} at {}: it reads {}, the other places write {}: the same, spelled otherwise (letter case, punctuation), so it reads another written form of the value",
+                println!("\nnot kept: {} at {}: it reads {}, the other places write {}: the same, spelled otherwise (letter case, punctuation), so it reads another written form of the value \
+                          (a way of reading with \"spell\" or \"names\" reads the names as users write them)",
                          name, at, reads, others);
                 if let Some(f) = fin.iter_mut().find(|f| s(f, "name") == name) {
                     if let Some(Value::Array(ps)) = f.get_mut("places") {

@@ -242,8 +242,78 @@ fn flag(r: &Map<String, Value>, key: &str) -> bool {
 }
 
 /// The way of reading a place that its declaration describes ("read" in pw-facts.json), in
-/// the form the record keeps it in.
+/// the form the record keeps it in. Any of them may say how the names it reads are spelled where
+/// they are stated (`spell`, `names`): the place writes `TimeCpu` for what users write `time_cpu`.
 pub fn reader(read: &Value, at: &str) -> R<Value> {
+    let Some(r) = read.as_object() else { return reader_of(read, at) };
+    let (spell, names) = (r.get("spell"), r.get("names"));
+    if spell.is_none() && names.is_none() {
+        return reader_of(read, at);
+    }
+    let mut rest = r.clone();
+    rest.remove("spell");
+    rest.remove("names");
+    let mut out = reader_of(&Value::Object(rest), at)?;
+    if out.get("as").and_then(Value::as_str).unwrap_or("string") != "string" {
+        return Err(format!("{}: \"spell\" and \"names\" go with names, read \"as\": \"string\"", at));
+    }
+    if let Some(x) = spell {
+        let how = x.as_str().filter(|h| SPELLINGS.contains(h)).ok_or_else(|| format!("{}: \"spell\" is one of {}", at, pylist(&SPELLINGS)))?;
+        out["spell"] = json!(how);
+    }
+    if let Some(x) = names {
+        let ok = x.as_object().map_or(false, |o| !o.is_empty() && o.iter().all(|(k, v)| !k.is_empty() && v.as_str().map_or(false, |v| !v.is_empty())));
+        if !ok {
+            return Err(format!("{}: \"names\" is an object from a name as the place writes it to the name as users write it, {{\"orgmode\": \"org-mode\"}}", at));
+        }
+        out["names"] = x.clone();
+    }
+    Ok(out)
+}
+
+/// How a name is written: in words joined by _ (snake), by - (kebab), or all in small or capital letters.
+pub const SPELLINGS: [&str; 4] = ["snake", "kebab", "lower", "upper"];
+
+/// The words of a name: split at what is not a letter or digit, and where a capital letter starts
+/// a word (TimeCpu, HTTPServer: HTTP, Server).
+pub fn words(name: &str) -> Vec<String> {
+    let cs: Vec<char> = name.chars().collect();
+    let (mut out, mut cur) = (vec![], String::new());
+    for i in 0..cs.len() {
+        let c = cs[i];
+        if !c.is_alphanumeric() {
+            if !cur.is_empty() { out.push(std::mem::take(&mut cur)); }
+            continue;
+        }
+        let prev = if i > 0 { Some(cs[i - 1]) } else { None };
+        let next = cs.get(i + 1).copied();
+        let starts = c.is_uppercase() && prev.map_or(false, |p| p.is_lowercase() || p.is_ascii_digit()
+            || (p.is_uppercase() && next.map_or(false, |n| n.is_lowercase())));
+        if starts && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        cur.push(c);
+    }
+    if !cur.is_empty() { out.push(cur); }
+    out
+}
+
+/// A name read off a place, as users write it: by `names` where it is listed there, else by `spell`.
+pub fn spelled(rd: &Value, name: &str) -> String {
+    if let Some(to) = rd.get("names").and_then(|n| n.get(name)).and_then(Value::as_str) {
+        return to.to_string();
+    }
+    let lower = |w: &Vec<String>, sep: &str| w.iter().map(|x| x.to_lowercase()).collect::<Vec<_>>().join(sep);
+    match rd.get("spell").and_then(Value::as_str) {
+        Some("snake") => lower(&words(name), "_"),
+        Some("kebab") => lower(&words(name), "-"),
+        Some("lower") => name.to_lowercase(),
+        Some("upper") => name.to_uppercase(),
+        _ => name.to_string(),
+    }
+}
+
+fn reader_of(read: &Value, at: &str) -> R<Value> {
     let r = read.as_object().ok_or_else(|| format!("{}: \"read\" is an object", at))?;
     let kind = r.get("as").and_then(Value::as_str).unwrap_or("string");
     if !KINDS.contains(&kind) {
@@ -450,6 +520,11 @@ pub fn read_pattern(rd: &Value, text: &str) -> R<String> {
         }
     }
     let kind = rd["as"].as_str().unwrap_or("string");
+    if kind == "string" {
+        for piece in found.iter_mut() {
+            *piece = spelled(rd, piece);
+        }
+    }
     if find.is_some() {
         if rd.get("each").and_then(Value::as_bool).unwrap_or(false) {
             // the value is stated at every match: each has to say the same
@@ -525,7 +600,7 @@ fn literal(e: &Expr, what: &str) -> R<Lit> {
 fn value_term(rd: &Value, v: &Value) -> R<(Key, String)> {
     let kind = rd["as"].as_str().unwrap_or("string");
     match v {
-        Value::String(s) if kind == "string" => term(kind, s),
+        Value::String(s) if kind == "string" => term(kind, &spelled(rd, s)),
         Value::String(s) if kind != "string" => term(kind, s),
         Value::Number(n) if kind != "string" => {
             let text = match n.as_f64() {
@@ -841,5 +916,37 @@ mod empty {
         assert!(read(json!({"data": "p.*.egress"}), "root.json", r#"{"p": {}}"#).is_err());
         assert!(read(json!({"data": "p", "keys": true}), "root.json", r#"{"p": {}}"#).is_err());
         assert!(read(json!({"rust": "names", "item": "Mode"}), "src/lib.rs", "enum Mode {}\n").is_err());
+    }
+}
+
+#[cfg(test)]
+mod spelling {
+    use super::*;
+
+    fn read(read: Value, at: &str, text: &str) -> R<String> {
+        compute(&reader(&read, at)?, text)
+    }
+
+    #[test]
+    fn names_are_read_as_users_write_them() {
+        assert_eq!(words("TimeWallClock"), ["Time", "Wall", "Clock"]);
+        assert_eq!(words("HTTPServer2Go"), ["HTTP", "Server2", "Go"]);
+        assert_eq!(words("time_wall-clock"), ["time", "wall", "clock"]);
+        let rs = "enum Metric { TimeWallClock, TimeCpu }\n";
+        assert_eq!(read(json!({"rust": "names", "item": "Metric", "spell": "snake", "sort": true}), "src/m.rs", rs).unwrap(), r#"["time_cpu", "time_wall_clock"]"#);
+        assert_eq!(read(json!({"rust": "names", "item": "Metric", "spell": "kebab"}), "src/m.rs", rs).unwrap(), r#"["time-wall-clock", "time-cpu"]"#);
+        let cli = ".long(\"export-csv\")\n.long(\"export-orgmode\")\n";
+        let named = json!({"find_all": r#"\.long\("export-([a-z]+)"\)"#, "sort": true, "spell": "upper", "names": {"orgmode": "org-mode"}});
+        assert_eq!(read(named, "src/cli.rs", cli).unwrap(), r#"["CSV", "org-mode"]"#);         // names first; spell for the rest
+        assert_eq!(read(json!({"python": "value", "spell": "lower"}), "a.py::MODES", "MODES = ['Fast', 'Slow']\n").unwrap(), r#"["fast", "slow"]"#);
+        // only names, and only as said
+        assert!(read(json!({"find": r"LIMIT = (\d+)", "as": "nat", "spell": "snake"}), "a.py", "LIMIT = 3\n").is_err());
+        assert!(read(json!({"python": "value", "spell": "camel"}), "a.py::MODES", "MODES = ['Fast']\n").is_err());
+        assert!(read(json!({"python": "value", "names": {"Fast": ""}}), "a.py::MODES", "MODES = ['Fast']\n").is_err());
+        // a place read so is not written back: how it would spell a new name is for a person
+        let rd = reader(&json!({"find": r#"MODE = "(\w+)""#, "spell": "lower"}), "a.py").unwrap();
+        assert!(crate::text::write_pattern(&rd, "MODE = \"Fast\"\n", "\"slow\"").unwrap_err().contains("spelled otherwise"));
+        // what was read before is read as it was: a way of reading without them is kept as it was
+        assert!(reader(&json!({"python": "value"}), "a.py::X").unwrap().get("spell").is_none());
     }
 }
