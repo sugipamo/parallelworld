@@ -1018,6 +1018,40 @@ pub fn rules(cwd: &Path) -> R<Value> {
     Ok(rules)
 }
 
+/// The places whose planted changes are left out of a reader's read rate, from the trials of its
+/// runs taken together: a place (with the fact asked) whose text as it is the reader read every
+/// time, and whose changed versions, three or more, it declined every time. The changed value then
+/// leaves the passage at odds with itself: it also states the value another way (a default of 90
+/// seconds next to "a third of it" when 3 is changed). Declining is right there, so those trials
+/// say nothing of how the reader reads. At most a fifth of the planted changes are left out: a
+/// reader that declines more than that declines too much. [{place, fact, n}]
+pub fn left_out(runs: &[&Value]) -> Vec<Value> {
+    let controls = ["unchanged", "decoy", "said twice"];
+    let mut by: Vec<((String, String), [usize; 4])> = vec![];        // planted, declined, unchanged, read
+    let mut planted = 0;
+    for t in runs.iter().flat_map(|r| r.get("trials").and_then(Value::as_array).into_iter().flatten()) {
+        let (kind, out) = (s(t, "kind"), s(t, "outcome"));
+        if out == "no answer" || ["decoy", "said twice"].contains(&kind) {
+            continue;
+        }
+        let key = (s(t, "place").to_string(), s(t, "fact").to_string());
+        let i = by.iter().position(|(k, _)| *k == key).unwrap_or_else(|| { by.push((key, [0; 4])); by.len() - 1 });
+        let c = &mut by[i].1;
+        if controls.contains(&kind) {
+            c[2] += 1;
+            c[3] += (out == "read") as usize;
+        } else {
+            planted += 1;
+            c[0] += 1;
+            c[1] += (out == "declined") as usize;
+        }
+    }
+    let out: Vec<Value> = by.iter().filter(|(_, c)| c[0] >= 3 && c[1] == c[0] && c[2] >= 1 && c[3] == c[2])
+        .map(|((place, fact), c)| json!({"place": place, "fact": fact, "n": c[0]})).collect();
+    let n: usize = out.iter().map(|x| x["n"].as_u64().unwrap_or(0) as usize).sum();
+    if n * 5 > planted { vec![] } else { out }
+}
+
 /// The readers whose measurements, taken together, meet the rules' bar: (model, instructions).
 fn measured(cwd: &Path, rules: &Value) -> R<HashSet<(String, Option<String>)>> {
     let bar = rules["a blind reader counts if measured"].as_object().cloned().unwrap_or_default();
@@ -1031,13 +1065,19 @@ fn measured(cwd: &Path, rules: &Value) -> R<HashSet<(String, Option<String>)>> {
     let Ok(text) = std::fs::read_to_string(cwd.join("pw-calibration.json")) else { return Ok(HashSet::new()) };
     let runs: Value = serde_json::from_str(&text).map_err(|e| format!("pw-calibration.json is not JSON: {}", e))?;
     let mut sums: HashMap<(String, Option<String>), HashMap<&str, f64>> = HashMap::new();
-    for r in runs.as_array().cloned().unwrap_or_default() {
-        let who = (s(&r, "model").to_string(), r.get("instructions").and_then(Value::as_str).map(String::from));
+    let mut of: HashMap<(String, Option<String>), Vec<&Value>> = HashMap::new();
+    for r in runs.as_array().into_iter().flatten() {
+        let who = (s(r, "model").to_string(), r.get("instructions").and_then(Value::as_str).map(String::from));
+        of.entry(who.clone()).or_default().push(r);
         let m = sums.entry(who).or_default();
         for (key, src, name) in [("planted", "planted", "n"), ("read", "planted", "read"), ("stuck", "planted", "stuck"), ("decoys", "decoys", "n"),
                                  ("accepted", "decoys", "accepted"), ("twice", "twice", "n"), ("picked", "twice", "picked")] {
             *m.entry(key).or_default() += r.get(src).and_then(|x| x.get(name)).and_then(Value::as_f64).unwrap_or(0.0);
         }
+    }
+    for (who, m) in sums.iter_mut() {
+        let n: f64 = left_out(&of[who]).iter().filter_map(|x| x["n"].as_f64()).sum();
+        *m.entry("planted").or_default() -= n;
     }
     let total = |key: &str| match key { "read" | "stuck" => "planted", "accepted" => "decoys", _ => "twice" };
     Ok(sums.into_iter().filter(|(_, m)| {

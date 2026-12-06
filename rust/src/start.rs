@@ -257,4 +257,30 @@ mod tests {
         assert!(!more_would_tell(&dir, "other"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn changes_declined_every_time_where_the_text_as_it_is_is_read_are_left_out_of_the_read_rate() {
+        let dir = std::env::temp_dir().join(format!("pw-start-left-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let trial = |place: &str, kind: &str, out: &str| json!({"place": place, "fact": "factor", "kind": kind, "outcome": out});
+        // each run: `bad` changes declined at how-to.rst, the rest read elsewhere, and the text of how-to.rst as it is
+        let run = |bad: usize, control: &str| {
+            let mut ts: Vec<Value> = (0..bad).map(|_| trial("how-to.rst", "value replaced", "declined")).collect();
+            ts.extend((bad..27).map(|i| trial(&format!("f{}.md", i), "value replaced", "read")));
+            ts.push(trial("how-to.rst", "unchanged", control));
+            json!({"model": "m", "instructions": kernel::instructions_id(), "planted": {"n": 27, "read": 27 - bad, "stuck": 0},
+                   "decoys": {"n": 30, "accepted": 0}, "twice": {"n": 34, "picked": 0}, "trials": ts})
+        };
+        let with = |runs: Value| { std::fs::write(dir.join("pw-calibration.json"), runs.to_string()).unwrap(); kernel::counts_here(&dir, "m") };
+        assert!(with(json!([run(3, "read"), run(3, "read")])));          // 48/48 once the 6 are left out
+        assert!(!with(json!([run(3, "read"), run(3, "declined")])));     // the text as it is was not read either
+        assert!(!with(json!([run(1, "read")])));                         // too few to tell: 26/27, as measured
+        assert!(!with(json!([run(6, "read"), run(6, "read")])));         // 12 of 54 is more than a fifth
+        let m = &crate::text::measurements(&dir, Some(&kernel::instructions_id())).unwrap()[0];
+        assert_eq!(m["left out"], json!([]));
+        std::fs::write(dir.join("pw-calibration.json"), json!([run(3, "read"), run(3, "read")]).to_string()).unwrap();
+        let m = &crate::text::measurements(&dir, Some(&kernel::instructions_id())).unwrap()[0];
+        assert_eq!((m["planted"].clone(), m["read"].clone(), m["left out"].clone()), (json!(48), json!(48), json!([{"place": "how-to.rst", "fact": "factor", "n": 6}])));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

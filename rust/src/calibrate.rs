@@ -625,6 +625,11 @@ pub fn calibrate(o: &CalOpts) -> R<i32> {
             format!("{} [{}, {}]", k, r[0], r[1])
         })).collect();
         println!("   95% bounds: {}", bounds.join(", "));
+        for x in m.get("left out").and_then(Value::as_array).into_iter().flatten() {
+            println!("   left out of the read rate: {} (asked: {}): its text as it is was read, and all {} changed version(s) of it were declined. \
+                      The passage may also state the value another way, so that a changed value leaves it at odds with itself",
+                     s(x, "place"), s(x, "fact"), x["n"]);
+        }
         // what the rules make of it: whether this reader's blind readings count here
         let bar = kernel::rules(&o.repo)?.get("a blind reader counts if measured").cloned().unwrap_or_default();
         let at = |k: &str| bar.get(k).and_then(Value::as_f64);

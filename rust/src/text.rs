@@ -474,6 +474,7 @@ pub fn measurements(cwd: &Path, instructions: Option<&str>) -> R<Vec<Value>> {
     let Ok(text) = std::fs::read_to_string(cwd.join("pw-calibration.json")) else { return Ok(vec![]) };
     let runs: Value = serde_json::from_str(&text).map_err(|e| format!("pw-calibration.json is not JSON: {}", e))?;
     let mut out: Vec<(String, Option<String>, Map<String, Value>)> = vec![];
+    let mut of: Vec<Vec<&Value>> = vec![];
     for r in runs.as_array().into_iter().flatten() {
         let under = r.get("instructions").and_then(Value::as_str).map(String::from);
         if instructions.map_or(false, |i| under.as_deref() != Some(i)) {
@@ -489,9 +490,11 @@ pub fn measurements(cwd: &Path, instructions: Option<&str>) -> R<Vec<Value>> {
                     m.insert(k.into(), json!(0));
                 }
                 out.push((model, key, m));
+                of.push(vec![]);
                 out.len() - 1
             }
         };
+        of[at].push(r);
         let m = &mut out[at].2;
         m["runs"] = json!(m["runs"].as_i64().unwrap() + 1);
         for (key, src, name) in [("planted", "planted", "n"), ("read", "planted", "read"), ("stuck", "planted", "stuck"), ("decoys", "decoys", "n"),
@@ -500,7 +503,12 @@ pub fn measurements(cwd: &Path, instructions: Option<&str>) -> R<Vec<Value>> {
             m[key] = json!(m[key].as_i64().unwrap() + add);
         }
     }
-    Ok(out.into_iter().map(|(model, under, mut m)| {
+    Ok(out.into_iter().zip(of).map(|((model, under, mut m), runs)| {
+        // the planted changes that say nothing of how the reader reads (kernel::left_out)
+        let left = crate::kernel::left_out(&runs);
+        let n: i64 = left.iter().filter_map(|x| x["n"].as_i64()).sum();
+        m["planted"] = json!(m["planted"].as_i64().unwrap() - n);
+        m.insert("left out".into(), json!(left));
         let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
         let rate = |k: f64, n: f64| { let (lo, hi) = interval(k, n); json!([lo, hi]) };
         let (planted, decoys, twice) = (n("planted"), n("decoys"), n("twice"));
